@@ -3,7 +3,7 @@
     "id": 0,
     "name": "air",
     "layout_color": "#101522",
-    "albedo": "#000000",
+    "albedo": "#535c70",
     "emissive": {"color": "#000000", "strength": 0},
     "occluder": false,
     "solid": false,
@@ -48,7 +48,7 @@
     "name": "glowing_liquid",
     "layout_color": "#44e0e5",
     "albedo": "#60b8bd",
-    "emissive": {"color": "#38e4f4", "strength": 1.15},
+    "emissive": {"color": "#7bcbd7", "strength": 1.15},
     "occluder": true,
     "solid": false,
     "bounce": 0.48,
@@ -64,5 +64,16 @@
     "solid": false,
     "bounce": 0.4,
     "edge_noise": {"strength": 0.6, "scale": 3}
+  },
+  {
+    "id": 6,
+    "name": "glowing_moss",
+    "layout_color": "#79be64",
+    "albedo": "#a3cb6c",
+    "emissive": {"color": "#a6e883", "strength": 0.16},
+    "occluder": true,
+    "solid": true,
+    "bounce": 0.65,
+    "edge_noise": {"strength": 0.95, "scale": 3}
   }
 ]

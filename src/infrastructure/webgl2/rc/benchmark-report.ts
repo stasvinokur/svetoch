@@ -1,12 +1,17 @@
 import type { RenderFrame } from "@app/dto/render-frame";
 import type { PassMetrics } from "@app/dto/pass-metrics";
-import { PASS_NAMES } from "../gpu-pass-timer";
+import { BASE_PASS_NAMES, PASS_NAMES, SPRITE_PASS } from "../gpu-pass-timer";
 import type { RadianceRenderer } from "../radiance-renderer";
 
-export function describePasses(gpu: Float64Array | null, sync: Float64Array | null): PassMetrics {
+export function describePasses(
+  gpu: Float64Array | null, sync: Float64Array | null, sprites: boolean, legacyReport = false,
+): PassMetrics {
   const samples = sync ?? gpu;
   const passesMs: Record<string, number | null> = {};
-  for (let i = 0; i < PASS_NAMES.length; i++) passesMs[PASS_NAMES[i]] = samples?.[i] ?? null;
+  const names = sprites ? PASS_NAMES : BASE_PASS_NAMES;
+  for (let i = 0; i < names.length; i++) {
+    if (!legacyReport || names[i] !== SPRITE_PASS) passesMs[names[i]] = samples?.[i] ?? null;
+  }
   return { source: sync ? "sync-замер" : gpu ? "GPU-замер" : null, passesMs };
 }
 

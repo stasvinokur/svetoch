@@ -21,6 +21,10 @@ export class InputState {
   pressed = 0;
   pointerX = 0;
   pointerY = 0;
+  aimX = 0;
+  aimY = 0;
+  pointerPressed = false;
+  wheel = 0;
 
   isDown(action: InputAction): boolean {
     return (this.actions & action) !== 0;

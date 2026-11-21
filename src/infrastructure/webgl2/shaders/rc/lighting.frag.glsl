@@ -3,6 +3,9 @@ uniform sampler2D uAlbedo;
 uniform sampler2D uEmission;
 uniform sampler2D uIrradiance;
 uniform sampler2D uDistance;
+#ifdef CAVE_MATERIALS
+uniform sampler2D uSeeds;
+#endif
 uniform float uSpacing;
 uniform vec2 uProbePhase;
 out vec4 oColor;
@@ -14,12 +17,36 @@ void main() {
   vec3 emissive = decodeRay(texelFetch(uEmission, texel, 0)).rgb;
   vec2 sampleAt = gl_FragCoord.xy;
   float rim = 1.0;
+#ifdef CAVE_MATERIALS
+  if (geometry.b > 0.49) {
+    // The visible source is drawn in P10. Keep diffuse light on the back wall under the GI disk.
+    emissive = vec3(0.0);
+    rim = mix(0.72, 0.51, smoothstep(0.5, 1.0, geometry.b));
+  } else if (geometry.a > 0.5) {
+    ivec2 cell = texel / JFA_SCALE;
+    float depth = abs(unpackDistance(texelFetch(uDistance, cell, 0)));
+    if (depth < 11.0) {
+      ivec2 seed = unpackSeed(texelFetch(uSeeds, cell, 0));
+      bool hasSeed = seed.x >= 0;
+      vec4 surface = hasSeed ? texelFetch(uGeometry, seed, 0) : geometry;
+      vec2 normal = (surface.rg * 255.0 - 128.0) / 127.0;
+      if (hasSeed && surface.b < 0.49 && dot(normal, normal) > 0.25) {
+        sampleAt = vec2(seed) + 0.5 + normal * (uSpacing + 1.5);
+      } else {
+        normal = (geometry.rg * 255.0 - 128.0) / 127.0;
+        sampleAt += normal * (uSpacing + depth + 1.5);
+      }
+    }
+    rim = mix(1.0, 0.05, smoothstep(2.5, 11.0, depth));
+  }
+#else
   if (geometry.a > 0.5) {
     vec2 normal = (geometry.rg * 255.0 - 128.0) / 127.0;
     sampleAt += normal * (uSpacing + 1.0);
     float depth = -unpackDistance(texelFetch(uDistance, texel / JFA_SCALE, 0));
     rim = mix(1.0, 0.18, smoothstep(2.0, 10.0, depth));
   }
+#endif
   vec3 irradiance = sampleBlock(uIrradiance, ivec2(0), textureSize(uIrradiance, 0),
                                 (sampleAt - uProbePhase) / uSpacing).rgb * rim;
   oColor = vec4(encodeRadiance(albedo * irradiance + emissive), 1.0);

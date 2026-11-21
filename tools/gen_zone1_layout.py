@@ -37,6 +37,7 @@ def moss_patch(x: int, y: int) -> bool:
 
 def generate(ids: dict[str, int]) -> Raster:
     air, stone, moss, liquid = (ids[name] for name in ("air", "stone", "moss", "glowing_liquid"))
+    glow = ids["glowing_moss"]
     cells = bytearray([air]) * (WIDTH * HEIGHT)
     for x, (ceiling, floor) in enumerate(zip(profile(CEILING), profile(FLOOR))):
         for y in range(HEIGHT):
@@ -45,6 +46,10 @@ def generate(ids: dict[str, int]) -> Raster:
                 at_surface = ceiling - 4 <= y < ceiling or floor <= y < floor + 3
                 grown = 43 <= x < 386 and at_surface and not 128 <= x < 136 and moss_patch(x, y)
                 cells[y * WIDTH + x] = moss if grown else stone
+                if 80 <= x < 394 and not 128 <= x < 136:
+                    rim = y == ceiling - 1 or y == floor
+                    if rim and (x + 5) % 23 < 4 + (x // 23) % 4:
+                        cells[y * WIDTH + x] = glow
             elif 165 <= x < 235 and 44 <= y < floor:
                 cells[y * WIDTH + x] = liquid
 

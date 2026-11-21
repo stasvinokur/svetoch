@@ -5,10 +5,11 @@ const VIDEO_URL = "#video";
 export class DemoScreen {
   readonly canvas = document.createElement("canvas");
   readonly main = document.createElement("main");
+  readonly stage = document.createElement("div");
   readonly controls = document.createElement("p");
   private readonly status = document.createElement("p");
 
-  constructor(version: string, sandbox: boolean) {
+  constructor(version: string, scene: "core" | "sandbox" | "zone") {
     const title = document.createElement("h1");
     title.textContent = "Светоч";
     const versionLine = document.createElement("span");
@@ -17,15 +18,15 @@ export class DemoScreen {
     header.append(title, versionLine);
 
     this.canvas.tabIndex = 0;
-    this.canvas.setAttribute("aria-label", sandbox ? "Песочница освещения" : "Демонстрационная сцена «Светоча»");
+    this.canvas.setAttribute("aria-label", scene === "zone" ? "Пещера Светоча"
+      : scene === "sandbox" ? "Песочница освещения" : "Демонстрационная сцена «Светоча»");
     this.status.setAttribute("role", "status");
     this.status.hidden = true;
-    const stage = document.createElement("div");
-    stage.className = "stage";
-    stage.append(this.canvas, this.status);
+    this.stage.className = "stage";
+    this.stage.append(this.canvas, this.status);
 
     this.controls.className = "controls";
-    this.main.append(header, stage, this.controls);
+    this.main.append(header, this.stage, this.controls);
     document.body.append(this.main);
   }
 

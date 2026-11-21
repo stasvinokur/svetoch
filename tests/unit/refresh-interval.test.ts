@@ -61,7 +61,7 @@ test.each([false, true])("reports only real long frames at 120 Hz, with a missed
     metrics.observeRaf(time);
     frame.clear();
     bench.buildFrame(frame, time);
-    bench.recordFrame(1);
+    bench.recordFrame(1, frame.emitterCount);
     if (time >= nextSnapshot && !bench.completed) {
       metrics.snapshot(time, false);
       nextSnapshot += 250;

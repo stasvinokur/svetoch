@@ -10,6 +10,10 @@ export class KeyboardPointerInput implements InputSource {
   private throwPointerId: number | undefined;
   private pointerX = 0;
   private pointerY = 0;
+  private aimX = 0;
+  private aimY = 0;
+  private pointerPressed = false;
+  private wheel = 0;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -21,6 +25,7 @@ export class KeyboardPointerInput implements InputSource {
     window.addEventListener("blur", this.clearActions, options);
     canvas.addEventListener("blur", this.clearActions, options);
     document.addEventListener("visibilitychange", this.onVisibilityChange, options);
+    canvas.addEventListener("wheel", this.onWheel, { ...options, passive: false });
     canvas.addEventListener("pointerdown", this.onPointerDown, options);
     canvas.addEventListener("pointermove", this.onPointerMove, options);
     window.addEventListener("pointerup", this.onPointerEnd, options);
@@ -34,6 +39,12 @@ export class KeyboardPointerInput implements InputSource {
     this.pressed = 0;
     state.pointerX = this.pointerX;
     state.pointerY = this.pointerY;
+    state.aimX = this.aimX;
+    state.aimY = this.aimY;
+    state.pointerPressed = this.pointerPressed;
+    state.wheel = this.wheel;
+    this.pointerPressed = false;
+    this.wheel = 0;
   }
 
   dispose(): void {
@@ -68,26 +79,40 @@ export class KeyboardPointerInput implements InputSource {
     this.keyboardActions = 0;
     this.throwPointerId = undefined;
     this.pressed = 0;
+    this.pointerPressed = false;
+    this.wheel = 0;
   };
 
   private readonly onVisibilityChange = (): void => {
     if (document.hidden) this.clearActions();
   };
 
-  private updatePointer(event: PointerEvent): void {
+  private updatePointer(event: PointerEvent): boolean {
     const bounds = this.canvas.getBoundingClientRect();
-    if (bounds.width === 0 || bounds.height === 0) return;
-    this.pointerX = (event.clientX - bounds.left) * this.canvas.width / bounds.width;
-    this.pointerY = (event.clientY - bounds.top) * this.canvas.height / bounds.height;
+    if (bounds.width === 0 || bounds.height === 0) return false;
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    this.pointerX = x * this.canvas.width;
+    this.pointerY = y * this.canvas.height;
+    return true;
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    this.updatePointer(event);
+    if (!this.updatePointer(event)) return;
     if (event.button !== 0 || this.isConsoleOpen() || this.throwPointerId !== undefined) return;
     this.canvas.focus({ preventScroll: true });
     this.canvas.setPointerCapture(event.pointerId);
     this.throwPointerId = event.pointerId;
+    this.aimX = this.pointerX / this.canvas.width;
+    this.aimY = this.pointerY / this.canvas.height;
+    this.pointerPressed = true;
     this.pressed |= InputAction.throw;
+  };
+
+  private readonly onWheel = (event: WheelEvent): void => {
+    if (document.activeElement !== this.canvas || this.isConsoleOpen() || event.ctrlKey || event.deltaY === 0) return;
+    event.preventDefault();
+    this.wheel = (this.wheel + Math.sign(event.deltaY)) % 4;
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {

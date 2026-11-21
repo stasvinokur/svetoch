@@ -31,7 +31,7 @@ export class SandboxHud {
   private frames = 0;
   private previousTick = 0;
 
-  constructor(screen: DemoScreen, preset: LightingPreset, forceByte: boolean, software: boolean, benchmark: boolean) {
+  constructor(screen: DemoScreen, preset: LightingPreset, forceByte: boolean, software: boolean, benchmark: boolean, sandbox: boolean) {
     const panel = document.createElement("div");
     panel.className = "sandbox-panel";
     for (const key of Object.keys(LIGHTING_PRESETS)) {
@@ -61,11 +61,13 @@ export class SandboxHud {
       if (!event.repeat) toggle();
     });
     panel.append(this.label("Пресет", this.preset), this.label("Формат", this.format));
-    if (!benchmark) panel.append(this.label("Кисть", this.material), this.color, this.bounce);
-    panel.append(xrayButton, this.stats);
+    if (sandbox && !benchmark) panel.append(this.label("Кисть", this.material), this.color, this.bounce);
+    panel.append(xrayButton);
+    if (sandbox || benchmark) panel.append(this.stats);
     screen.controls.before(panel);
     screen.controls.textContent = "WASD / стрелки / СКМ — камера · ЛКМ — рисовать · ПКМ / Shift+ЛКМ — стереть · "
       + "1–4 — цвет · L / Alt+ЛКМ — поставить свет · C — убрать источники · B — отскок";
+    if (!sandbox) screen.controls.textContent = "A / D — ходьба · Пробел — прыжок · ЛКМ / F — бросок · 1–4 / колесо — цвет";
     if (benchmark) {
       this.preset.disabled = this.format.disabled = true;
       screen.controls.textContent = "Бенчмарк · автоматическая прокрутка камеры";
@@ -78,6 +80,7 @@ export class SandboxHud {
     this.xray.id = "xray-timing";
     this.xray.hidden = true;
     this.measure.textContent = "Замерить проходы (с синхронизацией)";
+    if (!sandbox && !benchmark) this.xray.append(this.stats);
     this.xray.append(this.timing, this.measure, this.syncStatus);
     screen.main.append(this.xray);
     this.benchmark.className = "bench-result";

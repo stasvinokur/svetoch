@@ -1,0 +1,221 @@
+import { linearToSrgb } from "@domain/engine/lighting/color";
+import { FIXED_STEP_SECONDS } from "@domain/engine/sim/fixed-step";
+import { Camera, LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
+import { Fireflies, FIREFLY_COLOR, FIREFLY_RADIUS } from "@domain/game/fireflies";
+import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, FLARE_SPRITE_RGB, Flares, selectFlareColor } from "@domain/game/flares";
+import { Player, type PlayerContent } from "@domain/game/player";
+import type { HintKind } from "@domain/game/zone";
+import { overlaps, ZoneProgress } from "@domain/game/zone-progress";
+import { InputAction, InputState } from "../dto/input-state";
+import type { RenderFrame } from "../dto/render-frame";
+import { RcSprite } from "../dto/rc-sprite";
+import type { InputSource } from "../ports/input-source";
+import type { LoadedZone } from "./load-zone";
+
+const COLOR_ACTIONS = [InputAction.color1, InputAction.color2, InputAction.color3, InputAction.color4];
+const FIRST_THROW = 39;
+const THROW_INTERVAL = 210;
+const FLARE_INTENSITY = 14;
+const FIREFLY_SPRITE_RGB = 0xd6ff5c;
+
+function inLighting(frame: RenderFrame, x: number, y: number, radius: number): boolean {
+  return x + radius >= frame.zoneX && x - radius < frame.zoneX + LIGHTING_WIDTH
+    && y + radius >= frame.zoneY && y - radius < frame.zoneY + LIGHTING_HEIGHT;
+}
+
+export class ZoneScene {
+  readonly player: Player;
+  readonly progress: ZoneProgress;
+  readonly flares: Flares;
+  readonly fireflies: Fireflies;
+  readonly emitterCapacity: number;
+  readonly spriteCapacity: number;
+  readonly camera: Camera;
+  readonly bounceEnabled = true;
+  selectedColor = 0;
+  hint: HintKind | null = null;
+  time = 0;
+  tourProgress = 0;
+  private readonly lightTints: Uint32Array;
+  private readonly inputState = new InputState();
+  private completedHints = 0;
+  private renderedX = 0;
+  private renderedY = 0;
+  private tourStep = 0;
+  private nextTourThrow = FIRST_THROW;
+  private lightRevision = 0;
+
+  constructor(
+    readonly zone: LoadedZone, player: PlayerContent, private readonly input: InputSource | null,
+    seed: number, private readonly tourSeconds = 0,
+  ) {
+    const { definition, terrain, liquid, world } = zone;
+    this.player = new Player(player, definition.spawn, terrain, liquid);
+    this.progress = new ZoneProgress(definition);
+    this.flares = new Flares(terrain);
+    this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
+    this.emitterCapacity = definition.lights.length + this.fireflies.count + FLARE_LIMIT;
+    this.spriteCapacity = this.emitterCapacity + 1;
+    this.lightTints = Uint32Array.from(definition.lights, ({ color }) =>
+      (Math.round(linearToSrgb(color.r) * 255) << 24)
+      | (Math.round(linearToSrgb(color.g) * 255) << 16)
+      | (Math.round(linearToSrgb(color.b) * 255) << 8));
+    this.camera = new Camera(world.width, world.height);
+    this.snapCamera();
+  }
+
+  get world() { return this.zone.world; }
+
+  private throwFlare(aimed: boolean): void {
+    const { x, y, facing } = this.player;
+    const originY = y - 8;
+    let dx = facing;
+    let dy = -0.68;
+    if (aimed) {
+      dx = this.renderedX + this.inputState.aimX * VIEW_WIDTH - x;
+      dy = this.renderedY + this.inputState.aimY * VIEW_HEIGHT - originY;
+      if (Math.abs(dx) > 0.1) this.player.facing = Math.sign(dx);
+    }
+    this.flares.throwFrom(x, originY, dx, dy, this.selectedColor);
+    this.lightRevision++;
+  }
+
+  readonly simulate = (dt: number): void => {
+    if (this.tourSeconds || this.progress.finished) return;
+    const input = this.inputState;
+    this.input?.read(input);
+    this.time += dt;
+    const direction = Number(input.isDown(InputAction.moveRight)) - Number(input.isDown(InputAction.moveLeft));
+    this.player.step(dt, direction, input.isDown(InputAction.jump), input.wasPressed(InputAction.jump));
+    if (input.wasPressed(InputAction.jump)) this.completedHints |= 4;
+    if (this.progress.update(this.player, input.wasPressed(InputAction.interact))) this.snapCamera();
+    else this.followPlayer();
+
+    let color = -1;
+    for (let i = 0; i < COLOR_ACTIONS.length; i++) {
+      if (input.wasPressed(COLOR_ACTIONS[i])) color = i;
+    }
+    this.selectedColor = selectFlareColor(this.selectedColor, color, input.wheel);
+    if (color >= 0 || input.wheel !== 0) this.completedHints |= 2;
+    if (input.wasPressed(InputAction.throw)) {
+      this.throwFlare(input.pointerPressed);
+      this.completedHints |= 1;
+    }
+    this.advanceLights(dt);
+    this.updateHint();
+  };
+
+  private updateHint(): void {
+    this.hint = this.progress.atExit && !this.progress.finished ? "action" : null;
+    if (this.hint || this.progress.finished) return;
+    const hints = this.zone.definition.hints;
+    for (let i = 0; i < hints.length; i++) {
+      const hint = hints[i];
+      const used = hint.kind === "throw" ? 1 : hint.kind === "color" ? 2 : hint.kind === "jump" ? 4 : 0;
+      if ((this.completedHints & used) === 0 && overlaps(this.player.x, this.player.y - this.player.height / 2, hint)) {
+        this.hint = hint.kind;
+        return;
+      }
+    }
+  }
+
+  private snapCamera(): void {
+    this.camera.snap(this.player.x - 236, this.player.y - 285);
+  }
+
+  private followPlayer(): void {
+    const { x, y, facing } = this.player;
+    const viewX = x + facing * 76 - this.camera.x;
+    const viewY = y - this.camera.y;
+    this.camera.move(viewX - Math.max(275, Math.min(358, viewX)),
+                     viewY - Math.max(178, Math.min(302, viewY)));
+  }
+
+  private advanceLights(dt: number): void {
+    this.flares.step(dt);
+    this.fireflies.step(dt, this.time, this.player.x, this.player.y);
+  }
+
+  private positionTourPlayer(fraction: number): void {
+    const { spawn, exit, height } = this.zone.definition;
+    const player = this.player;
+    player.x = spawn.x + (exit.x - spawn.x) * fraction;
+    let feet = height;
+    while (feet > player.height && player.blocked(player.x, feet)) feet--;
+    if (feet > player.height) player.y = feet;
+    player.grounded = player.walking = fraction < 1;
+    const maxX = Math.max(0, this.world.width - VIEW_WIDTH);
+    const from = Math.max(0, Math.min(maxX, spawn.x - 236));
+    const to = Math.max(0, Math.min(maxX, exit.x - 236));
+    this.camera.snap(from + (to - from) * fraction, player.y - 285);
+  }
+
+  /** The wall-clock tour advances the same fixed ticks regardless of render cadence. */
+  seekBenchmarkCamera(elapsedMs: number): void {
+    if (this.tourSeconds === 0) return;
+    const length = Math.round(this.tourSeconds / FIXED_STEP_SECONDS);
+    const tick = Math.min(length, Math.floor(elapsedMs / (1000 * FIXED_STEP_SECONDS) + 1e-8));
+    while (this.tourStep < tick) {
+      this.tourStep++;
+      this.time = this.tourStep * FIXED_STEP_SECONDS;
+      this.positionTourPlayer(this.tourStep / length);
+      if (this.tourStep === this.nextTourThrow) {
+        this.throwFlare(false);
+        this.selectedColor = (this.selectedColor + 1) % FLARE_COLORS.length;
+        this.nextTourThrow += THROW_INTERVAL;
+      }
+      this.advanceLights(FIXED_STEP_SECONDS);
+    }
+    this.tourProgress = tick / length;
+  }
+
+  readonly buildFrame = (frame: RenderFrame, alpha: number): void => {
+    this.camera.writeView(frame, alpha);
+    this.renderedX = frame.cameraX;
+    this.renderedY = frame.cameraY;
+    frame.bounceEnabled = this.bounceEnabled;
+    frame.lightRevision = this.lightRevision;
+    frame.sceneTime = this.time;
+    const { lights } = this.zone.definition;
+    for (let i = 0; i < lights.length; i++) {
+      const { x, y, radius, color, power, flicker } = lights[i];
+      if (!inLighting(frame, x, y, radius)) continue;
+      const wave = Math.sin(this.time * flicker.hz * (2 * Math.PI) + i * 1.17);
+      const pulse = 1 + flicker.amount * wave;
+      frame.addEmitter(x, y, radius, color.r, color.g, color.b, power * pulse);
+      const tint = this.lightTints[i] | Math.round(Math.min(1, 0.82 * pulse) * 255);
+      if (i === 0) {
+        frame.addSprite(Math.floor(x) - 2, Math.floor(y) - 2, 5, 14, tint, RcSprite.candle);
+      } else {
+        frame.addSprite(Math.floor(x) - 1, Math.floor(y) - 2, 3, 5, tint, RcSprite.beacon);
+      }
+    }
+    const flies = this.fireflies;
+    for (let i = 0; i < flies.count; i++) {
+      const x = flies.x[i], y = flies.y[i];
+      if (inLighting(frame, x, y, FIREFLY_RADIUS)) {
+        const power = flies.power[i];
+        frame.addEmitter(x, y, FIREFLY_RADIUS, FIREFLY_COLOR.r, FIREFLY_COLOR.g, FIREFLY_COLOR.b, power);
+        frame.addSprite(Math.floor(x), Math.floor(y), 2, 2,
+          (FIREFLY_SPRITE_RGB << 8) | Math.round(power * 255), RcSprite.firefly);
+      }
+    }
+    const flares = this.flares;
+    for (let i = 0; i < FLARE_LIMIT; i++) {
+      const x = flares.x[i], y = flares.y[i], power = flares.power[i];
+      if (power <= 0 || !inLighting(frame, x, y, FLARE_LIGHT_RADIUS)) continue;
+      const color = flares.color[i];
+      const { r, g, b } = FLARE_COLORS[color];
+      frame.addEmitter(x, y, FLARE_LIGHT_RADIUS, r, g, b, power * FLARE_INTENSITY);
+      frame.addSprite(Math.floor(x) - 1, Math.floor(y) - 1, 3, 3,
+        (FLARE_SPRITE_RGB[color] << 8) | Math.ceil(power * 255), RcSprite.flare);
+    }
+
+    const player = this.player;
+    const pose = !player.grounded ? 2 : player.walking ? Math.floor(this.time * 8) % 2 : 0;
+    const x = this.tourSeconds ? player.x : player.previousX + (player.x - player.previousX) * alpha;
+    const y = this.tourSeconds ? player.y : player.previousY + (player.y - player.previousY) * alpha;
+    frame.addSprite(Math.round(x) - 4, Math.round(y) - 16, 8, 16, 0xffffffff,
+      (pose + RcSprite.standing) | (player.facing < 0 ? RcSprite.flip : 0));
+  };
+}

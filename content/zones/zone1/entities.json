@@ -11,15 +11,18 @@
   ],
   "exit": {"x": 393.5, "y": 39},
   "lights": [
-    {"x": 13.5, "y": 42.5, "color": "#ffc483", "radius": 0.5, "power": 0.8, "flicker": {"amount": 0.18, "hz": 4}},
-    {"x": 143.5, "y": 31.5, "color": "#ffb16e", "radius": 0.75, "power": 2.6, "flicker": {"amount": 0.08, "hz": 1.5}},
-    {"x": 394.5, "y": 36.5, "color": "#b9d2ff", "radius": 1.25, "power": 1.8, "flicker": {"amount": 0, "hz": 0}}
+    {"x": 13.5, "y": 42.5, "color": "#ffc483", "radius": 0.5, "power": 9, "flicker": {"amount": 0.18, "hz": 4}},
+    {"x": 143.5, "y": 31.5, "color": "#ffb16e", "radius": 1, "power": 6.5, "flicker": {"amount": 0.08, "hz": 1.5}},
+    {"x": 394.5, "y": 36.5, "color": "#b9d2ff", "radius": 1.25, "power": 4.8, "flicker": {"amount": 0, "hz": 0}}
   ],
   "pools": [
     {"x": 173, "y": 44, "width": 52, "height": 2, "material": 4}
   ],
   "fireflies": [
-    {"x": 267.5, "y": 41.5, "count": 18, "radius": 2.25, "towards_exit": true}
+    {"x": 96.5, "y": 37.5, "count": 18, "radius": 4.0, "towards_exit": true},
+    {"x": 181.5, "y": 39.5, "count": 17, "radius": 4.0, "towards_exit": true},
+    {"x": 267.5, "y": 41.5, "count": 17, "radius": 2.25, "towards_exit": true},
+    {"x": 382.5, "y": 35.5, "count": 18, "radius": 3.0, "towards_exit": true}
   ],
   "hints": [
     {"x": 5, "y": 39, "width": 19, "height": 5, "kind": "throw"},

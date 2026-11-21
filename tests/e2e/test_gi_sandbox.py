@@ -77,7 +77,7 @@ def canvas_point(page, x, y):
     return box["x"] + x * box["width"] / 640, box["y"] + y * box["height"] / 360
 
 
-@pytest.mark.parametrize(("query", "format_re"), [("", r"RGBA(8|16F)"), ("?sandbox&fmt=8&preset=low", r"RGBA8")])
+@pytest.mark.parametrize(("query", "format_re"), [("?sandbox", r"RGBA(8|16F)"), ("?sandbox&fmt=8&preset=low", r"RGBA8")])
 def test_sandbox_renders_and_light_brightens_nearby_pixels(demo_url, gi_page, query, format_re):
     page, errors = gi_page
     page.goto(f"{demo_url}{query}")

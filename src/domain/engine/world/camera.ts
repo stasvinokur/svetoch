@@ -29,6 +29,12 @@ export class Camera {
     this.y = Math.max(0, Math.min(Math.max(0, this.worldHeight - VIEW_HEIGHT), this.y + dy));
   }
 
+  snap(x: number, y: number): void {
+    this.move(x - this.x, y - this.y);
+    this.previousX = this.x;
+    this.previousY = this.y;
+  }
+
   writeView(view: CameraView, alpha: number): void {
     view.cameraX = this.previousX + (this.x - this.previousX) * alpha;
     view.cameraY = this.previousY + (this.y - this.previousY) * alpha;

@@ -3,11 +3,14 @@ import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
 import { guessQuality } from "@app/engine/quality-calibration";
 import { initialQuality, parsePreset, presetStep, QUALITY_STEPS, qualityPolicy, type QualityStep } from "@app/engine/quality-policy";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
+import { LoadZone, type LoadedZone } from "@app/game/load-zone";
+import { ZoneScene } from "@app/game/zone-scene";
 import { MAX_EXTRA_LIGHTS, SandboxScene } from "@app/game/sandbox-scene";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { FixedStep } from "@domain/engine/sim/fixed-step";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
 import { formatVersion } from "@domain/game/version";
+import { BrowserZoneAssets } from "@infra/browser/browser-zone-assets";
 import { BenchmarkRun } from "@infra/browser/benchmark-run";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
 import { canvasResolution } from "@infra/browser/canvas-resolution";
@@ -16,6 +19,7 @@ import { PerformanceClock } from "@infra/browser/performance-clock";
 import { QualityCache } from "@infra/browser/quality-cache";
 import { RafScheduler } from "@infra/browser/raf-scheduler";
 import { SandboxPointerInput } from "@infra/browser/sandbox-pointer-input";
+import { SPRITE_PASS } from "@infra/webgl2/gpu-pass-timer";
 import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer } from "@infra/webgl2/radiance-renderer";
 import { describePasses, measureSyncSummary } from "@infra/webgl2/rc/benchmark-report";
@@ -24,6 +28,11 @@ import { SyncBenchmark } from "@infra/webgl2/rc/sync-benchmark";
 import { WebglRenderer } from "@infra/webgl2/webgl-renderer";
 import { DemoScreen } from "@ui/demo-screen";
 import { SandboxHud } from "@ui/sandbox-hud";
+import { ZoneHud } from "@ui/zone-hud";
+import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
+import zoneMaterials from "../assets/zones/zone1/material.png?url&no-inline";
+import palette from "../content/materials.json";
+import player from "../content/player.json";
 import { version } from "../package.json";
 import "./demo.css";
 
@@ -38,6 +47,16 @@ declare global {
   interface Window {
     __SVETOCH_BUILD__?: { version: string; commit: string; entry: string };
     __SVETOCH_BENCH__?: object;
+    __SVETOCH_ZONE__?: {
+      readonly id: string;
+      readonly cameraX: number;
+      readonly cameraY: number;
+      readonly playerX: number;
+      readonly playerY: number;
+      readonly activeFlares: number;
+      readonly elapsed: number;
+      materialAt(x: number, y: number): number | undefined;
+    };
   }
 }
 
@@ -57,17 +76,19 @@ function startCore(screen: DemoScreen, context: GlContext): void {
   new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame).start();
 }
 
-function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchParams): void {
+function startRadiance(
+  screen: DemoScreen, context: GlContext, params: URLSearchParams, zone: LoadedZone | null,
+): void {
   const { canvas } = screen;
   const rendererName = context.capabilities.renderer;
   const browser = navigator.userAgent;
   const guess = guessQuality(rendererName, browser);
-  const cache = new QualityCache(rendererName, `${buildVersion}:${buildId}`);
+  const cache = new QualityCache(rendererName, `${buildVersion}:${buildId}${zone ? ":zone" : ""}`);
   if (params.get("qreset") === "1") cache.clear();
   const benchMode = params.get("bench");
   const fixedBenchmark = parsePreset(benchMode);
   const recording = benchMode === "auto" || fixedBenchmark !== null;
-  const legacySync = benchMode === "sync";
+  const legacySync = !zone && benchMode === "sync";
   const forced = fixedBenchmark ?? parsePreset(params.get("q")) ?? parsePreset(params.get("preset"));
   const cached = forced || legacySync ? null : cache.read();
   let auto = forced === null && !legacySync;
@@ -76,16 +97,38 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
   let forceByte = params.get("fmt") === "8";
   const seed = recording ? 20261121 : readInteger(params, "seed", 20261121, 0, 0xffffffff);
   const extraLights = recording ? 19 : readInteger(params, "lights", 0, 0, MAX_EXTRA_LIGHTS);
-  const scene = new SandboxScene(recording ? null : new SandboxPointerInput(canvas), seed, extraLights, recording);
-  const seconds = Math.max(4, readInteger(params, "seconds", 60, 1, 60));
-  const bench = recording ? new BenchmarkRun(seconds, scene) : null;
-  const frame = new RenderFrame(0, scene.emitterCapacity);
+  const requestedSeconds = readInteger(params, "seconds", 60, 1, 60);
+  const seconds = zone ? requestedSeconds : Math.max(4, requestedSeconds);
+  const game = zone ? new ZoneScene(zone, player, recording ? null : new KeyboardPointerInput(canvas),
+                                  seed, recording ? seconds : 0) : null;
+  const sandbox = game ? null
+    : new SandboxScene(recording ? null : new SandboxPointerInput(canvas), seed, extraLights, recording);
+  const scene = game ?? sandbox!;
+  if (game) {
+    const world = game.world;
+    window.__SVETOCH_ZONE__ = {
+      id: game.zone.definition.id,
+      get cameraX() { return game.camera.x; },
+      get cameraY() { return game.camera.y; },
+      get playerX() { return game.player.x; },
+      get playerY() { return game.player.y; },
+      get activeFlares() { return game.flares.count; },
+      get elapsed() { return game.time; },
+      materialAt(x, y) {
+        return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < world.width && y >= 0 && y < world.height
+          ? world.pixels[y * world.width + x] : undefined;
+      },
+    };
+  }
+  const bench = recording ? new BenchmarkRun(seconds, scene, game !== null) : null;
+  const frame = new RenderFrame(game?.spriteCapacity ?? 0, scene.emitterCapacity);
   const clock = new PerformanceClock();
   const metrics = new BrowserFrameMetrics();
   const scheduler = new RafScheduler(metrics.observeRaf);
-  const renderer = new RadianceRenderer(context, canvas, scene.world, SANDBOX_MATERIALS,
-                                        scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics);
-  const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording);
+  const renderer = new RadianceRenderer(context, canvas, scene.world, zone?.materials ?? SANDBOX_MATERIALS,
+    scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity, zone?.liquid);
+  const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
+  const zoneHud = game && !recording ? new ZoneHud(screen.stage) : null;
   let quality = initialQuality(step, clock.now());
   let active = false;
   let hasFrame = false;
@@ -102,7 +145,7 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
       hasFrame = true;
       hud.countFrame();
       if (bench) {
-        bench.recordFrame(metrics.cpuMs);
+        bench.recordFrame(metrics.cpuMs, frame.emitterCount);
         if (bench.completed) loop.stop();
       }
     },
@@ -182,9 +225,13 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
     if (!gpuPasses) {
       try { syncPasses = renderer.measurePasses(frame, 4); } catch (error) { console.warn(error); }
     }
+    let spritePassMs: number | null = null;
+    if (game) {
+      try { spritePassMs = renderer.measureSpritePass(frame, 16); } catch (error) { console.warn(error); }
+    }
     const report = {
       ...run.summarize(refreshMs),
-      gpu: { reliability, ...describePasses(gpuPasses, syncPasses) },
+      gpu: { reliability, ...describePasses(gpuPasses, syncPasses, game !== null, true) },
       sync,
       browser,
       renderer: rendererName,
@@ -192,7 +239,18 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
       preset: QUALITY_STEPS[step],
       qualityStep: step,
       canvas: { ...size, width: canvas.width, height: canvas.height },
-      scene: { seed, lights: frame.emitterCount },
+      scene: game ? {
+        id: game.zone.definition.id,
+        seed,
+        staticLights: game.zone.definition.lights.length,
+        fireflies: game.fireflies.count,
+        lights: frame.emitterCount,
+        lightsScope: "finalLightingRegion",
+      } : { seed, lights: frame.emitterCount },
+      ...(game ? {
+        tour: run.summarizeTour(game.zone.definition.id, game.tourProgress),
+        spritePass: { name: SPRITE_PASS, source: "sync-замер", ms: spritePassMs },
+      } : {}),
       buildVersion,
       buildId,
     };
@@ -220,8 +278,9 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
     hud.measure.disabled = !active || !hasFrame || (legacyBenchmark !== null && !legacyBenchmark.complete)
       || (recording && !published);
     hud.refresh(now, renderer.format, scene.selectedColor, scene.bounceEnabled);
+    if (game && zoneHud) zoneHud.update(game.selectedColor, game.hint, game.progress.finished, game.time);
     if (!hud.xray.hidden) {
-      hud.showTimings(renderer.timerReliability, describePasses(renderer.gpuPasses, syncPasses),
+      hud.showTimings(renderer.timerReliability, describePasses(renderer.gpuPasses, syncPasses, game !== null),
                       snapshot.cpuP95, snapshot.frameP50, snapshot.frameP95, snapshot.frameP99);
     }
   };
@@ -242,7 +301,7 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
     canvas.focus({ preventScroll: true });
   });
   hud.material.addEventListener("change", () => {
-    scene.selectedMaterial = Number(hud.material.value);
+    if (sandbox) sandbox.selectedMaterial = Number(hud.material.value);
     canvas.focus({ preventScroll: true });
   });
   hud.measure.addEventListener("click", () => {
@@ -300,19 +359,30 @@ function startSandbox(screen: DemoScreen, context: GlContext, params: URLSearchP
 const params = new URLSearchParams(window.location.search);
 // Keep the existing sprite-renderer recovery probe and expose GI recovery via ?sandbox&lose=1.
 const core = params.get("demo") === "core" || window.location.search === "?lose=1";
-const screen = new DemoScreen(formatVersion(buildVersion), !core);
+const sandbox = params.has("sandbox");
+const screen = new DemoScreen(formatVersion(buildVersion), core ? "core" : sandbox ? "sandbox" : "zone");
 const context = GlContext.create(screen.canvas);
-if (!context) {
-  screen.showWebglUnavailable();
-} else {
+async function start(context: GlContext): Promise<void> {
+  let loadingZone = !core && !sandbox;
   try {
+    const zone = loadingZone
+      ? await new LoadZone(new BrowserZoneAssets(zoneManifest, zoneMaterials), palette).execute()
+      : null;
+    loadingZone = false;
     if (core) startCore(screen, context);
-    else startSandbox(screen, context, params);
+    else startRadiance(screen, context, params, zone);
     screen.canvas.focus({ preventScroll: true });
     if (params.get("lose") === "1") context.debugLoseContext();
   } catch (error) {
     context.resources.destroy();
     console.error(error);
-    screen.showError("Не удалось запустить WebGL 2.");
+    screen.showError(loadingZone ? "Не удалось загрузить пещеру." : "Не удалось запустить WebGL 2.");
   }
+}
+
+if (context) {
+  if (!core && !sandbox) screen.controls.textContent = "Загрузка пещеры…";
+  void start(context);
+} else {
+  screen.showWebglUnavailable();
 }

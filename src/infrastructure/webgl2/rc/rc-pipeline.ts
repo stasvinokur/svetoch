@@ -3,7 +3,7 @@ import { CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
-import { type GpuPassTimer, PASS_NAMES } from "../gpu-pass-timer";
+import { BASE_PASS_NAMES, type GpuPassTimer, PASS_NAMES, SPRITE_PASS } from "../gpu-pass-timer";
 import { PassGraph } from "../pass-graph";
 import type { ResourceRegistry } from "../resource-registry";
 import distanceFragment from "../shaders/rc/distance.frag.glsl?raw";
@@ -17,6 +17,7 @@ import sceneFragment from "../shaders/rc/scene.frag.glsl?raw";
 import seedFragment from "../shaders/rc/seed.frag.glsl?raw";
 import syncFragment from "../shaders/rc/sync.frag.glsl?raw";
 import traceFragment from "../shaders/rc/trace.frag.glsl?raw";
+import { RcSprites } from "./rc-sprites";
 import { RcResources, type RcProgram, type RcTarget } from "./rc-resources";
 
 interface CascadeTargets {
@@ -38,10 +39,13 @@ export class RcPipeline {
   private readonly geometry;
   private readonly emission;
   private readonly scene;
+  private readonly emitters;
   private readonly seedA;
   private readonly seedB;
   private readonly distance;
   private readonly lighting;
+  private readonly sprites: RcSprites | null;
+  private readonly directions: readonly WebGLTexture[];
   private readonly cascades: readonly CascadeTargets[];
   private readonly config: CascadeConfig;
   private readonly upperStart: number;
@@ -72,6 +76,9 @@ export class RcPipeline {
     preset: LightingPreset,
     readonly byteFormat: boolean,
     private readonly timing: GpuPassTimer | null,
+    private readonly outsideMaterial: number,
+    spriteCapacity: number,
+    private readonly liquidMaterial?: number,
   ) {
     this.sceneGraph = new PassGraph(timing ?? undefined);
     this.rcGraph = new PassGraph(timing ?? undefined);
@@ -81,12 +88,15 @@ export class RcPipeline {
     this.upperStart = Math.ceil(count / 2);
     this.upperPeriod = upperPeriod;
     const resources = new RcResources(gl, registry, byteFormat, jfaScale);
+    const cave = liquidMaterial !== undefined;
+    const caveDefine = cave ? "#define CAVE_MATERIALS\n" : "";
 
     // Validate the mixed MRT before allocating the directional atlases.
     this.albedo = resources.texture(LIGHTING_WIDTH, LIGHTING_HEIGHT, gl.SRGB8_ALPHA8);
     this.geometry = resources.texture(LIGHTING_WIDTH, LIGHTING_HEIGHT, gl.RGBA8);
     this.emission = resources.texture(LIGHTING_WIDTH, LIGHTING_HEIGHT, resources.format);
     this.scene = resources.target(LIGHTING_WIDTH, LIGHTING_HEIGHT, [this.albedo, this.geometry, this.emission]);
+    this.emitters = cave ? resources.target(LIGHTING_WIDTH, LIGHTING_HEIGHT, [this.geometry, this.emission]) : this.scene;
 
     this.worldTexture = resources.texture(world.width, world.height, gl.R8);
     this.uploadWorld(0, 0, world.width, world.height);
@@ -112,16 +122,24 @@ export class RcPipeline {
     }));
 
     const base = this.config.levels[0];
-    this.previous = resources.buffer(base.columns, base.rows, resources.filter);
-    this.current = resources.buffer(base.columns, base.rows, resources.filter);
+    const meanTexture = () => resources.texture(base.columns, base.rows, resources.format, resources.filter);
+    this.directions = spriteCapacity ? [meanTexture(), meanTexture(), meanTexture()] : [];
+    this.previous = resources.target(base.columns, base.rows, [meanTexture(), ...this.directions]);
+    this.current = resources.target(base.columns, base.rows, [meanTexture(), ...this.directions]);
     const zero = new Float32Array(4);
     gl.clearBufferfv(gl.COLOR, 0, zero);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.previous.framebuffer);
     gl.clearBufferfv(gl.COLOR, 0, zero);
 
+    const mergeUniforms = ["uNear", "uFar", "uGrid", "uFarGrid", "uRaySide", "uHasFar", "uFarOffset"] as const;
+    const worldUniforms = ["uWorld", "uPalette", "uZoneOrigin"] as const;
     this.programs = {
-      scene: resources.program("scene_mrt", sceneFragment, ["uWorld", "uPalette", "uZoneOrigin"]),
-      light: resources.program("emissive_add", lightFragment, ["uZone"], lightVertex),
+      scene: resources.program("scene_mrt", caveDefine + sceneFragment, [
+        ...worldUniforms, "uOutside", ...(cave ? ["uLiquid", "uTime"] as const : []),
+      ]),
+      light: resources.program("emissive_add", caveDefine + lightFragment, [
+        "uZone", ...(cave ? worldUniforms : []),
+      ], lightVertex),
       seed: resources.program("jfa_seed", seedFragment, ["uGeometry"]),
       jump: resources.program("jfa_jump", jumpFragment, ["uSeeds", "uJump"]),
       distance: resources.program("jfa_distance", distanceFragment, ["uSeeds", "uGeometry"]),
@@ -129,11 +147,12 @@ export class RcPipeline {
         "uGeometry", "uAlbedo", "uEmission", "uDistance", "uPrevious", "uGrid", "uRaySide",
         "uSpacing", "uBaseSpacing", "uInterval", "uBounce", "uProbePhase", "uHistoryOffset", "uHistoryPhase",
       ]),
-      merge: resources.program("rc_merge", mergeFragment, [
-        "uNear", "uFar", "uGrid", "uFarGrid", "uRaySide", "uHasFar", "uFarOffset",
-      ]),
-      lighting: resources.program("lighting", lightingFragment, [
+      merge: resources.program("rc_merge", mergeFragment, mergeUniforms),
+      mean: spriteCapacity
+        ? resources.program("irr_mean", "#define KEEP_DIRECTIONS\n" + mergeFragment, mergeUniforms) : null,
+      lighting: resources.program("lighting", caveDefine + lightingFragment, [
         "uGeometry", "uAlbedo", "uEmission", "uIrradiance", "uDistance", "uSpacing", "uProbePhase",
+        ...(cave ? ["uSeeds"] as const : []),
       ]),
       post: resources.program("post", postFragment, ["uColor", "uOutput", "uViewOffset"]),
     };
@@ -141,6 +160,7 @@ export class RcPipeline {
     this.lightBuffer = resources.instanceBuffer(this.lightData.byteLength);
     this.vao = resources.vertexArray();
     this.lightVao = resources.vertexArray(this.lightBuffer);
+    this.sprites = spriteCapacity ? new RcSprites(gl, resources, spriteCapacity) : null;
     this.sync = {
       program: resources.program("sync", syncFragment, ["uIrradiance"]),
       target: resources.buffer(1, 1, gl.NEAREST, gl.RGBA8),
@@ -158,7 +178,8 @@ export class RcPipeline {
     this.rcGraph.add(PASS_NAMES[6], this.drawUpperMerge);
     this.rcGraph.add(PASS_NAMES[7], this.drawMean);
     this.outputGraph.add(PASS_NAMES[8], this.drawLighting);
-    this.outputGraph.add(PASS_NAMES[9], this.drawPost);
+    if (this.sprites) this.outputGraph.add(SPRITE_PASS, this.drawSprites);
+    this.outputGraph.add(BASE_PASS_NAMES[9], this.drawPost);
   }
 
   destroy(): void {
@@ -232,7 +253,8 @@ export class RcPipeline {
       this.cascades[this.activeCount - 1].trace.texture, this.cascades[1].merged!.texture,
       this.current.texture, this.lighting.texture, null,
     ];
-    const samples = new Float64Array(PASS_NAMES.length);
+    if (this.sprites) targets.splice(9, 0, this.lighting.texture);
+    const samples = new Float64Array(targets.length);
     for (let i = 0; i < samples.length; i++) {
       const graph = i < 2 ? this.sceneGraph : i < 8 ? this.rcGraph : this.outputGraph;
       const index = i < 2 ? i : i < 8 ? i - 2 : i - 8;
@@ -249,6 +271,14 @@ export class RcPipeline {
     }
     this.checkSync();
     return samples;
+  }
+
+  measureSpritePass(frame: RenderFrame, repetitions: number): number | null {
+    if (!this.sprites) return null;
+    this.gl.bindVertexArray(this.vao);
+    const ms = this.measurePassBatch(this.outputGraph, 1, frame, this.lighting.texture, repetitions);
+    this.checkSync();
+    return ms;
   }
 
   private measurePassBatch(
@@ -335,6 +365,11 @@ export class RcPipeline {
     this.bind(u.uWorld, 0, this.worldTexture);
     this.bind(u.uPalette, 1, this.palette);
     this.gl.uniform2i(u.uZoneOrigin, frame.zoneX, frame.zoneY);
+    this.gl.uniform1i(u.uOutside, this.outsideMaterial);
+    if (this.liquidMaterial !== undefined) {
+      this.gl.uniform1i(u.uLiquid, this.liquidMaterial);
+      this.gl.uniform1f(u.uTime, frame.sceneTime);
+    }
     this.draw();
   };
 
@@ -355,8 +390,13 @@ export class RcPipeline {
       this.lightData[offset++] = frame.emitterB[i] * power;
     }
     if (offset === 0) return;
-    const u = this.use(this.programs.light, this.scene);
+    const u = this.use(this.programs.light, this.emitters);
     gl.uniform2f(u.uZone, LIGHTING_WIDTH, LIGHTING_HEIGHT);
+    if (this.liquidMaterial !== undefined) {
+      this.bind(u.uWorld, 0, this.worldTexture);
+      this.bind(u.uPalette, 1, this.palette);
+      gl.uniform2i(u.uZoneOrigin, frame.zoneX, frame.zoneY);
+    }
     gl.bindVertexArray(this.lightVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.lightBuffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.lightData, 0, offset);
@@ -425,7 +465,7 @@ export class RcPipeline {
     const gl = this.gl;
     const near = this.cascades[index];
     const far = this.cascades[index + 1];
-    const u = this.use(this.programs.merge, target);
+    const u = this.use((index === 0 && this.programs.mean) || this.programs.merge, target);
     this.bind(u.uNear, 0, near.trace.texture);
     this.bind(u.uFar, 1, far?.merged?.texture ?? this.previous.texture);
     gl.uniform2i(u.uGrid, near.level.columns, near.level.rows);
@@ -445,9 +485,15 @@ export class RcPipeline {
     this.bind(u.uEmission, 2, this.emission);
     this.bind(u.uIrradiance, 3, this.current.texture);
     this.bind(u.uDistance, 4, this.distance.texture);
+    if (this.liquidMaterial !== undefined) this.bind(u.uSeeds, 5, this.seedB.texture);
     this.gl.uniform1f(u.uSpacing, this.config.baseSpacing);
     this.gl.uniform2f(u.uProbePhase, this.cascades[0].phaseX, this.cascades[0].phaseY);
     this.draw();
+  };
+
+  private readonly drawSprites = (frame: RenderFrame): void => {
+    const base = this.cascades[0];
+    this.sprites?.draw(frame, this.lighting, this.directions, this.config.baseSpacing, base.phaseX, base.phaseY, this.vao);
   };
 
   private readonly drawPost = (frame: RenderFrame): void => {

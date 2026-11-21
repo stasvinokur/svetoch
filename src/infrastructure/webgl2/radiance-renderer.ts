@@ -5,7 +5,7 @@ import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
 import type { GlContext } from "./gl-context";
-import { GpuPassTimer } from "./gpu-pass-timer";
+import { BASE_PASS_NAMES, GpuPassTimer, PASS_NAMES } from "./gpu-pass-timer";
 import { RcPipeline } from "./rc/rc-pipeline";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
@@ -23,9 +23,13 @@ export class RadianceRenderer implements Renderer {
     private preset: LightingPreset,
     private forceByte: boolean,
     metrics: FrameMetrics,
+    private readonly outsideMaterial = 0,
+    private readonly spriteCapacity = 0,
+    private readonly liquidMaterial?: number,
   ) {
     this.timer = context.resources.register({
-      create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics),
+      create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics,
+        spriteCapacity ? PASS_NAMES.length : BASE_PASS_NAMES.length),
       destroy: (timer) => timer.destroy(),
     });
     this.pipeline = this.registerPipeline();
@@ -114,6 +118,10 @@ export class RadianceRenderer implements Renderer {
     return this.activePipeline.measurePasses(frame, repetitions);
   }
 
+  measureSpritePass(frame: RenderFrame, repetitions: number): number | null {
+    return this.activePipeline.measureSpritePass(frame, repetitions);
+  }
+
   private registerPipeline(): RegisteredResource<RcPipeline> {
     return this.context.resources.register({
       create: () => {
@@ -134,7 +142,8 @@ export class RadianceRenderer implements Renderer {
     const resources = new ResourceRegistry();
     try {
       return new RcPipeline(this.context.gl, resources, this.world, this.materials,
-                            this.emitterCapacity, this.preset, byte, this.timer.current);
+                            this.emitterCapacity, this.preset, byte, this.timer.current, this.outsideMaterial, this.spriteCapacity,
+                            this.liquidMaterial);
     } catch (error) {
       resources.destroy();
       throw error;

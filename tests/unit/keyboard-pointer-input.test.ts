@@ -92,3 +92,40 @@ test.each(["window blur", "canvas blur", "hidden tab"])("clears held actions and
   expect(state.actions).toBe(0);
   expect(state.pressed).toBe(0);
 });
+
+test("uses physical codes when the key value is Cyrillic", () => {
+  const { browserWindow, input, state } = setup();
+  browserWindow.dispatchEvent(Object.assign(new Event("keydown"), { code: "KeyD", key: "в" }));
+  input.read(state);
+  expect(state.isDown(InputAction.moveRight)).toBe(true);
+});
+
+test("accumulates wheel direction and consumes it in a single read", () => {
+  const { canvas, input, state } = setup();
+  const down = Object.assign(new Event("wheel", { cancelable: true }), { deltaY: 100 });
+  expect(canvas.dispatchEvent(down)).toBe(false);
+  canvas.dispatchEvent(Object.assign(new Event("wheel", { cancelable: true }), { deltaY: 20 }));
+  canvas.dispatchEvent(Object.assign(new Event("wheel", { cancelable: true }), { deltaY: -100 }));
+  input.read(state);
+  expect(state.wheel).toBe(1);
+  input.read(state);
+  expect(state.wheel).toBe(0);
+});
+
+test("keeps the aim at the click position across pointer moves and backbuffer resize", () => {
+  const { canvas, browserWindow, input, state } = setup();
+  pointer(canvas, "pointerdown");
+  canvas.width = 320;
+  canvas.height = 180;
+  browserWindow.dispatchEvent(Object.assign(new Event("pointerup"), {
+    pointerId: 1, clientX: 30, clientY: 60,
+  }));
+  input.read(state);
+  expect(state.pointerPressed).toBe(true);
+  expect(state.aimX).toBeCloseTo(10 / 640);
+  expect(state.aimY).toBeCloseTo(20 / 360);
+  expect(state.pointerX).toBe(15);
+  expect(state.pointerY).toBe(30);
+  input.read(state);
+  expect(state.pointerPressed).toBe(false);
+});

@@ -91,7 +91,8 @@ test("checks GPU timing against the paired sync series before publishing live sa
   expect(metrics.samples).toEqual([]);
   gl.complete();
   timer.poll();
-  expect(metrics.samples).toEqual([[10, 5], [11, 5], [12, 5], [13, 5]]);
+  expect(metrics.samples).toEqual([[10, 0.5 * PASS_NAMES.length], [11, 0.5 * PASS_NAMES.length],
+    [12, 0.5 * PASS_NAMES.length], [13, 0.5 * PASS_NAMES.length]]);
   gl.durationNs = 1_000_000;
   render(20);
   gl.complete();
@@ -113,7 +114,7 @@ test("discards disjoint slots without reusing their outstanding queries", () => 
   render(3);
   gl.complete();
   timer.poll();
-  expect(metrics.samples).toEqual([[3, 5]]);
+  expect(metrics.samples).toEqual([[3, 0.5 * PASS_NAMES.length]]);
 });
 
 test("keeps false high GPU timings out of the live window", () => {

@@ -1,0 +1,144 @@
+import { hsv } from "@domain/engine/lighting/color";
+import type { Terrain } from "./terrain";
+
+export const FLARE_LIMIT = 8;
+export const FLARE_LIGHT_RADIUS = 7;
+export const FLARE_LIFETIME = 18;
+export const FLARE_EVICTION_SECONDS = 0.23;
+export const FLARE_COLORS = [hsv(27, 0.87, 1), hsv(186, 0.91, 1), hsv(354, 0.9, 1), hsv(271, 0.74, 1)];
+export const FLARE_SPRITE_RGB = [0xff9b3e, 0x3df3ff, 0xff455c, 0xb276ff];
+
+const BODY_RADIUS = 3;
+const SPEED = 142;
+const GRAVITY = 185;
+
+export function selectFlareColor(current: number, pressed: number, wheel: number): number {
+  return ((pressed >= 0 ? pressed : current) + wheel % 4 + 4) % 4;
+}
+
+export class Flares {
+  readonly x = new Float32Array(FLARE_LIMIT);
+  readonly y = new Float32Array(FLARE_LIMIT);
+  readonly vx = new Float32Array(FLARE_LIMIT);
+  readonly vy = new Float32Array(FLARE_LIMIT);
+  readonly color = new Uint8Array(FLARE_LIMIT);
+  readonly power = new Float32Array(FLARE_LIMIT);
+  private readonly age = new Float32Array(FLARE_LIMIT);
+  private readonly serial = new Float64Array(FLARE_LIMIT);
+  private readonly eviction = new Float32Array(FLARE_LIMIT);
+  private readonly evictionPower = new Float32Array(FLARE_LIMIT);
+  private readonly settled = new Uint8Array(FLARE_LIMIT);
+  private readonly pendingX = new Float32Array(FLARE_LIMIT);
+  private readonly pendingY = new Float32Array(FLARE_LIMIT);
+  private readonly pendingVx = new Float32Array(FLARE_LIMIT);
+  private readonly pendingVy = new Float32Array(FLARE_LIMIT);
+  private readonly pendingColor = new Uint8Array(FLARE_LIMIT);
+  private pendingHead = 0;
+  private pendingCount = 0;
+  private sequence = 0;
+  count = 0;
+
+  constructor(private readonly terrain: Terrain) {}
+
+  throwFrom(x: number, y: number, dx: number, dy: number, color: number): void {
+    const length = Math.hypot(dx, dy);
+    if (length === 0) return;
+    for (let i = 0; i < FLARE_LIMIT; i++) {
+      if (this.serial[i] === 0) {
+        this.ignite(i, x, y, dx * SPEED / length, dy * SPEED / length, color);
+        return;
+      }
+    }
+    const index = (this.pendingHead + Math.min(this.pendingCount, FLARE_LIMIT - 1)) % FLARE_LIMIT;
+    this.pendingX[index] = x;
+    this.pendingY[index] = y;
+    this.pendingVx[index] = dx * SPEED / length;
+    this.pendingVy[index] = dy * SPEED / length;
+    this.pendingColor[index] = color;
+    this.pendingCount = Math.min(FLARE_LIMIT, this.pendingCount + 1);
+    this.evictOldest();
+  }
+
+  private ignite(i: number, x: number, y: number, vx: number, vy: number, color: number): void {
+    this.x[i] = x;
+    this.y[i] = y;
+    this.vx[i] = vx;
+    this.vy[i] = vy;
+    this.color[i] = color;
+    this.power[i] = 1;
+    this.age[i] = this.eviction[i] = this.settled[i] = 0;
+    this.serial[i] = ++this.sequence;
+    this.count++;
+  }
+
+  private evictOldest(): void {
+    let oldest = -1;
+    let fading = 0;
+    for (let i = 0; i < FLARE_LIMIT; i++) {
+      if (this.eviction[i] > 0) fading++;
+      else if (oldest === -1 || this.serial[i] < this.serial[oldest]) oldest = i;
+    }
+    if (fading >= this.pendingCount || oldest < 0) return;
+    this.eviction[oldest] = FLARE_EVICTION_SECONDS;
+    this.evictionPower[oldest] = this.power[oldest];
+  }
+
+  step(dt: number): void {
+    for (let i = 0; i < FLARE_LIMIT; i++) {
+      if (!this.serial[i]) continue;
+      this.age[i] += dt;
+      const fade = Math.max(0, Math.min(1, (FLARE_LIFETIME - this.age[i]) / 3));
+      this.power[i] = fade * fade * (3 - 2 * fade);
+      if (this.eviction[i] > 0) {
+        this.eviction[i] = Math.max(0, this.eviction[i] - dt);
+        this.power[i] = Math.min(this.power[i], this.evictionPower[i] * this.eviction[i] / FLARE_EVICTION_SECONDS);
+      }
+      if (!this.power[i] || this.y[i] - BODY_RADIUS >= this.terrain.world.height) {
+        this.serial[i] = this.power[i] = this.eviction[i] = 0;
+        this.count--;
+      } else if (!this.settled[i]) {
+        this.move(i, dt);
+      }
+    }
+    for (let i = 0; i < FLARE_LIMIT && this.pendingCount > 0; i++) {
+      if (this.serial[i] !== 0) continue;
+      const p = this.pendingHead;
+      this.ignite(i, this.pendingX[p], this.pendingY[p], this.pendingVx[p], this.pendingVy[p], this.pendingColor[p]);
+      this.pendingHead = (p + 1) % FLARE_LIMIT;
+      this.pendingCount--;
+    }
+    if (this.pendingCount > 0) this.evictOldest();
+  }
+
+  private blocked(x: number, y: number): boolean {
+    return this.terrain.blocked(x - BODY_RADIUS, y - BODY_RADIUS, x + BODY_RADIUS, y + BODY_RADIUS);
+  }
+
+  private move(i: number, dt: number): void {
+    const vy = this.vy[i] + GRAVITY * dt;
+    this.vy[i] = vy;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(this.vx[i]), Math.abs(vy)) * dt));
+    const substep = dt / steps;
+    for (let j = 0; j < steps; j++) {
+      const x = this.x[i] + this.vx[i] * substep;
+      const y = this.y[i] + this.vy[i] * substep;
+      if (this.blocked(x, this.y[i])) this.vx[i] *= -0.54;
+      else this.x[i] = x;
+      if (!this.blocked(this.x[i], y)) {
+        this.y[i] = y;
+        continue;
+      }
+      this.vx[i] *= 0.67;
+      if (this.vy[i] >= 0 && this.vy[i] < 13) {
+        this.vy[i] = 0;
+        if (Math.abs(this.vx[i]) < 5) {
+          this.vx[i] = 0;
+          this.settled[i] = 1;
+          return;
+        }
+      } else {
+        this.vy[i] *= -0.47;
+      }
+    }
+  }
+}

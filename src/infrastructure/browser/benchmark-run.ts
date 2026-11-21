@@ -1,15 +1,22 @@
 import type { RenderFrame } from "@app/dto/render-frame";
 import { PercentileWindow } from "@app/engine/percentile-window";
 import { QUALITY_STEPS, type QualityStep } from "@app/engine/quality-policy";
-import type { SandboxScene } from "@app/game/sandbox-scene";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 
 const WARMUP_MS = 3000;
 const SAMPLE_CAPACITY = 65536;
 
+interface BenchmarkScene {
+  seekBenchmarkCamera(elapsedMs: number): void;
+  buildFrame(frame: RenderFrame, alpha: number): void;
+}
+
 export class BenchmarkRun {
   private readonly frameIntervals = new PercentileWindow(SAMPLE_CAPACITY);
   private readonly cpuTimes = new PercentileWindow(SAMPLE_CAPACITY);
+  private readonly emitterCounts: PercentileWindow | null;
+  private readonly warmupMs: number;
+  private maxEmitters = 0;
   private elapsed = 0;
   private previousElapsed = 0;
   private previousTime = NaN;
@@ -18,7 +25,10 @@ export class BenchmarkRun {
   private readonly changes: { atMs: number; preset: LightingPreset; step: QualityStep }[] = [];
   started = false;
 
-  constructor(readonly seconds: number, private readonly scene: SandboxScene) {}
+  constructor(readonly seconds: number, private readonly scene: BenchmarkScene, trackEmitters = false) {
+    this.emitterCounts = trackEmitters ? new PercentileWindow(SAMPLE_CAPACITY) : null;
+    this.warmupMs = Math.min(WARMUP_MS, (seconds - 1) * 1000);
+  }
 
   start(step: QualityStep): void {
     this.initial = step;
@@ -37,11 +47,16 @@ export class BenchmarkRun {
     this.previousTime = this.started ? time : NaN;
     this.scene.seekBenchmarkCamera(Math.min(this.elapsed, this.seconds * 1000));
     this.scene.buildFrame(frame, 1);
-    return this.previousElapsed < WARMUP_MS && this.elapsed >= WARMUP_MS && !this.completed;
+    return this.previousElapsed < this.warmupMs && this.elapsed >= this.warmupMs && !this.completed;
   }
 
-  recordFrame(cpuMs: number): void {
-    if (this.previousElapsed < WARMUP_MS || this.elapsed > this.seconds * 1000 || !(this.frameMs > 0)) return;
+  recordFrame(cpuMs: number, emitters: number): void {
+    if (!this.started) return;
+    if (this.emitterCounts) {
+      this.emitterCounts.push(emitters, this.elapsed);
+      this.maxEmitters = Math.max(this.maxEmitters, emitters);
+    }
+    if (this.previousElapsed < this.warmupMs || this.elapsed > this.seconds * 1000 || !(this.frameMs > 0)) return;
     this.frameIntervals.push(this.frameMs, this.elapsed);
     this.cpuTimes.push(cpuMs, this.elapsed);
   }
@@ -50,11 +65,15 @@ export class BenchmarkRun {
     if (this.started) this.changes.push({ atMs: Math.round(this.elapsed), preset: QUALITY_STEPS[step], step });
   }
 
+  summarizeTour(zone: string, progress: number) {
+    return { zone, progress, emitters: { p50: this.emitterCounts?.percentile(0.5) ?? null, max: this.maxEmitters } };
+  }
+
   summarize(refreshMs: number) {
     const source = "приблизительно (CPU/интервал)" as const;
     return {
       durationSeconds: this.seconds,
-      warmupSeconds: WARMUP_MS / 1000,
+      warmupSeconds: this.warmupMs / 1000,
       sampleCount: this.frameIntervals.count,
       refreshIntervalMs: { source, value: refreshMs },
       frameIntervalMs: {
