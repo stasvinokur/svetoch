@@ -63,3 +63,54 @@ canvas:focus-visible {
   background: #141d2d;
   text-align: center;
 }
+
+.sandbox-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.65rem 0;
+  color: #b9c9d8;
+  font-size: 0.8125rem;
+}
+
+.sandbox-panel label,
+.light-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sandbox-panel select {
+  border: 1px solid #31415a;
+  border-radius: 0.25rem;
+  background: #141d2d;
+  font: inherit;
+  padding: 0.25rem;
+}
+
+.light-color::before {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--light-color, #ff9439);
+  content: "";
+}
+
+.light-color[data-color="1"] { --light-color: #38efff; }
+.light-color[data-color="2"] { --light-color: #ff5965; }
+.light-color[data-color="3"] { --light-color: #b36bff; }
+
+.render-stats {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.controls {
+  margin-top: 0.5rem;
+  line-height: 1.5;
+}
+
+.bench-result {
+  font-variant-numeric: tabular-nums;
+}

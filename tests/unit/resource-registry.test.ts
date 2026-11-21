@@ -53,3 +53,24 @@ test("disposes partially restored resources and can retry", () => {
   registry.restore();
   expect([first.current?.name, second.current?.name, last.current?.name]).toEqual(["first", "second", "last"]);
 });
+
+test("a released resource is destroyed once and excluded from restoration", () => {
+  const registry = new ResourceRegistry();
+  const released: number[] = [];
+  const original = registry.register({
+    create: () => ({ value: 1 }),
+    destroy: ({ value }) => { released.push(value); },
+  });
+  original.release();
+  original.release();
+  const replacement = registry.register({
+    create: () => ({ value: 2 }),
+    destroy: ({ value }) => { released.push(value); },
+  });
+  registry.invalidate();
+  registry.restore();
+
+  expect(original.current).toBeNull();
+  expect(replacement.current?.value).toBe(2);
+  expect(released).toEqual([1]);
+});

@@ -1,6 +1,14 @@
-export class RenderFrame {
+import type { CameraView } from "@domain/engine/world/camera";
+
+export class RenderFrame implements CameraView {
   cameraX = 0;
   cameraY = 0;
+  cameraPixelX = 0;
+  cameraPixelY = 0;
+  zoneX = 0;
+  zoneY = 0;
+  bounceEnabled = true;
+  lightRevision = 0;
 
   readonly spriteX: Float32Array;
   readonly spriteY: Float32Array;
@@ -41,6 +49,12 @@ export class RenderFrame {
   clear(): void {
     this.cameraX = 0;
     this.cameraY = 0;
+    this.cameraPixelX = 0;
+    this.cameraPixelY = 0;
+    this.zoneX = 0;
+    this.zoneY = 0;
+    this.bounceEnabled = true;
+    this.lightRevision = 0;
     this.spriteCount = 0;
     this.emitterCount = 0;
     this.droppedSprites = 0;
@@ -50,6 +64,8 @@ export class RenderFrame {
   setCamera(previousX: number, previousY: number, x: number, y: number, alpha: number): void {
     this.cameraX = previousX + (x - previousX) * alpha;
     this.cameraY = previousY + (y - previousY) * alpha;
+    this.cameraPixelX = Math.floor(this.cameraX);
+    this.cameraPixelY = Math.floor(this.cameraY);
   }
 
   /** World-space top-left position and packed 0xRRGGBBAA color. */

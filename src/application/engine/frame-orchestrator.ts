@@ -15,6 +15,7 @@ export class FrameOrchestrator {
     private readonly frame: RenderFrame,
     private readonly simulate: (stepSeconds: number) => void,
     private readonly buildFrame: (frame: RenderFrame, alpha: number) => void,
+    private readonly onRendered?: () => void,
   ) {}
 
   start(): void {
@@ -49,5 +50,6 @@ export class FrameOrchestrator {
     this.frame.clear();
     this.buildFrame(this.frame, this.fixedStep.alpha);
     this.renderer.render(this.frame);
+    this.onRendered?.();
   };
 }
