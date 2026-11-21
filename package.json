@@ -13,6 +13,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "probe": "uv run --frozen tools/probe_host.py",
+    "package": "uv run --frozen tools/package.py",
+    "smoke": "uv run --frozen tools/smoke.py",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "uv run --frozen pytest tests/e2e",

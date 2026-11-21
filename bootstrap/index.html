@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Светоч</title>
+  <style>
+    #svetoch-build, #svetoch-loading {
+      color: #e1edfa;
+      background: #141d2d;
+      font: 1rem system-ui, sans-serif;
+    }
+    #svetoch-build {
+      position: fixed;
+      right: .5rem;
+      bottom: .5rem;
+      z-index: 1000;
+      padding: .25rem .5rem;
+      border-radius: .25rem;
+      font-size: .75rem;
+      pointer-events: none;
+    }
+    #svetoch-loading {
+      position: fixed;
+      inset: 0;
+      z-index: 999;
+      padding: 2rem;
+    }
+  </style>
+</head>
+<body>
+  <div id="svetoch-build" hidden></div>
+  <div id="svetoch-loading">
+    <p id="svetoch-message" aria-live="polite">Загружаем «Светоч»…</p>
+    <button id="svetoch-retry" type="button" hidden>Повторить</button>
+  </div>
+  <script>
+    (() => {
+      const badge = document.getElementById('svetoch-build');
+      const loading = document.getElementById('svetoch-loading');
+      const message = document.getElementById('svetoch-message');
+      const retry = document.getElementById('svetoch-retry');
+      const assetPath = /^(?:[a-z0-9_-][a-z0-9._-]*\/)*[a-z0-9_-][a-z0-9._-]*$/;
+
+      function showError(text, action) {
+        message.textContent = text;
+        retry.onclick = action;
+        retry.hidden = false;
+      }
+
+      async function loadStyle(path) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = path;
+        await new Promise((resolve, reject) => {
+          link.onload = resolve;
+          link.onerror = reject;
+          document.head.append(link);
+        });
+      }
+
+      async function start() {
+        retry.hidden = true;
+        message.textContent = 'Загружаем «Светоч»…';
+        let build;
+        try {
+          const response = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+          if (!response.ok) throw new Error('version.json: ' + response.status);
+          build = await response.json();
+          if (typeof build.version !== 'string' || typeof build.commit !== 'string'
+              || typeof build.date !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(build.date)
+              || typeof build.entry !== 'string' || !assetPath.test(build.entry)
+              || !build.entry.endsWith('.js') || !Array.isArray(build.css)
+              || !build.css.every(path => typeof path === 'string' && assetPath.test(path) && path.endsWith('.css'))) {
+            throw new Error('Некорректные данные сборки');
+          }
+        } catch {
+          showError('Не удалось загрузить версию «Светоча». Проверьте подключение и попробуйте снова.', start);
+          return;
+        }
+
+        globalThis.__SVETOCH_BUILD__ = build;
+        const date = build.date.slice(0, 10).split('-').reverse().join('.');
+        const label = 'v' + build.version + ' · ' + build.commit + ' · ' + date;
+        badge.textContent = label;
+        badge.hidden = false;
+        console.log(label);
+
+        try {
+          await Promise.all(build.css.map(loadStyle));
+          await import('./' + build.entry);
+          loading.hidden = true;
+        } catch (error) {
+          console.error(error);
+          showError('Не удалось запустить «Светоч». Попробуйте загрузить страницу снова.', () => location.reload());
+        }
+      }
+
+      start();
+    })();
+  </script>
+</body>
+</html>
