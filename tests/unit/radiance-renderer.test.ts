@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { RenderFrame } from "@app/dto/render-frame";
+import { XRay } from "@app/engine/xray";
 import type { RendererState } from "@app/ports/renderer";
 import { PixelWorld } from "@domain/engine/world/pixel-world";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
@@ -10,11 +11,14 @@ import { RadianceRenderer } from "@infra/webgl2/radiance-renderer";
 class FakeGl {
   readonly liveBuffers = new Set<object>();
   readonly liveTextures = new Set<object>();
+  readonly liveFramebuffers = new Set<object>();
+  readonly livePrograms = new Set<object>();
   readonly uploads: number[][] = [];
   programs = 0;
   draws = 0;
   lost = false;
   maxAllocationWidth = Infinity;
+  framebuffersBeforeFailure = Infinity;
   rejectDebug = false;
   private rejectedTarget = false;
   private readonly constants = new Map<string, number>();
@@ -38,7 +42,14 @@ class FakeGl {
     texSubImage2D: (_target: number, _level: number, _x: number, _y: number, width: number, height: number) => {
       this.uploads.push([width, height]);
     },
-    createFramebuffer: this.handle,
+    createFramebuffer: () => {
+      if (this.framebuffersBeforeFailure === 0) return null;
+      this.framebuffersBeforeFailure--;
+      const handle = this.handle();
+      this.liveFramebuffers.add(handle);
+      return handle;
+    },
+    deleteFramebuffer: (handle: object) => this.liveFramebuffers.delete(handle),
     checkFramebufferStatus: () => this.constant(this.rejectedTarget ? "FRAMEBUFFER_UNSUPPORTED" : "FRAMEBUFFER_COMPLETE"),
     createBuffer: () => {
       const handle = this.handle();
@@ -51,7 +62,13 @@ class FakeGl {
     shaderSource: (shader: { source: string }, source: string) => { shader.source = source; },
     getShaderParameter: (shader: { source: string }) => !this.rejectDebug || !shader.source.includes("uMode"),
     getShaderInfoLog: () => "debug unavailable",
-    createProgram: () => { this.programs++; return this.handle(); },
+    createProgram: () => {
+      this.programs++;
+      const handle = this.handle();
+      this.livePrograms.add(handle);
+      return handle;
+    },
+    deleteProgram: (handle: object) => this.livePrograms.delete(handle),
     getProgramParameter: () => true,
     getUniformLocation: this.handle,
     drawArrays: () => { this.draws++; },
@@ -73,6 +90,8 @@ class FakeGl {
     this.lost = true;
     this.liveBuffers.clear();
     this.liveTextures.clear();
+    this.liveFramebuffers.clear();
+    this.livePrograms.clear();
   }
 }
 
@@ -109,6 +128,35 @@ test("switching presets reuses the map, sprite atlas and compatible programs", (
   renderer.configure("medium", false);
   expect(gl.programs).toBe(lowPrograms);
   expect(gl.uploads).toEqual(uploads);
+});
+
+test("repeatable first-open failures roll back F1 and leave the game rendering", () => {
+  const { gl, renderer, states } = setup();
+  const xray = new XRay(renderer);
+  const frame = new RenderFrame(1, 8);
+  const live = [gl.liveTextures, gl.liveFramebuffers, gl.livePrograms, gl.liveBuffers];
+  const counts = live.map((handles) => handles.size);
+  renderer.render(frame);
+  const drawsPerFrame = gl.draws;
+
+  // Fail on the first framebuffer, partway through the graph, then on the first framebuffer again.
+  for (const limit of [0, 2, 0]) {
+    gl.framebuffersBeforeFailure = limit;
+    expect(() => xray.toggle()).toThrow("не удалось создать кадровый буфер");
+    expect(xray.isOpen).toBe(false);
+    expect(xray.needsAutoSync).toBe(false);
+    expect(live.map((handles) => handles.size)).toEqual(counts);
+    gl.draws = 0;
+    renderer.render(frame);
+    expect(gl.draws).toBe(drawsPerFrame);
+    expect(states).toEqual(["active"]);
+  }
+
+  gl.framebuffersBeforeFailure = Infinity;
+  xray.toggle();
+  expect(xray.isOpen).toBe(true);
+  renderer.render(frame);
+  expect(states).toEqual(["active"]);
 });
 
 test("a failure creating a debug variant frees the new PBO and keeps rendering the original preset", () => {

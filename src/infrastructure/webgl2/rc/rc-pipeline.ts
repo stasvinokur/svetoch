@@ -51,7 +51,7 @@ export class RcPipeline {
   private readonly rcGraph: PassGraph;
   private readonly outputGraph: PassGraph;
   private readonly programs;
-  private readonly resources: RcResources;
+  private readonly jfaScale: number;
   private debugViews: RcDebugViews | null = null;
   private readonly albedo;
   private readonly geometry;
@@ -107,9 +107,10 @@ export class RcPipeline {
     this.rcGraph = new PassGraph(timing ?? undefined);
     this.outputGraph = new PassGraph(timing ?? undefined);
     const { jfaScale, upperPeriod } = LIGHTING_PRESETS[preset];
+    this.jfaScale = jfaScale;
     this.upperStart = Math.ceil(config.levels.length / 2);
     this.upperPeriod = upperPeriod;
-    const resources = this.resources = new RcResources(gl, registry, byteFormat, jfaScale, shared.programs);
+    const resources = new RcResources(gl, registry, byteFormat, jfaScale, shared.programs);
     const sprites = shared.sprites;
     const cave = liquidMaterial !== undefined;
     const caveDefine = cave ? "#define CAVE_MATERIALS\n" : "";
@@ -151,8 +152,8 @@ export class RcPipeline {
       scene: resources.program("scene_mrt", caveDefine + outdoorDefine + sceneFragment, [
         ...worldUniforms, "uOutside", ...(outdoor ? ["uOpenAir"] as const : []), ...(cave ? ["uLiquid", "uTime"] as const : []),
       ]),
-      light: resources.program("emissive_add", caveDefine + lightFragment, [
-        "uZone", ...(cave ? worldUniforms : []),
+      light: resources.program("emissive_add", caveDefine + outdoorDefine + lightFragment, [
+        "uZone", ...(cave ? worldUniforms : []), ...(cave && outdoor ? ["uOpenAir"] as const : []),
       ], lightVertex),
       seed: resources.program("jfa_seed", seedFragment, ["uGeometry"]),
       jump: resources.program("jfa_jump", jumpFragment, ["uSeeds", "uJump"]),
@@ -207,7 +208,11 @@ export class RcPipeline {
   destroy(): void { this.registry.destroy(); }
 
   prepareDebugViews(): void {
-    this.debugViews ??= new RcDebugViews(this.gl, this.resources, this.config.levels, !!this.spriteProgram, this.byteFormat);
+    if (this.debugViews) return;
+    this.debugViews = this.registry.register({
+      create: () => new RcDebugViews(this.gl, this.config.levels, !!this.spriteProgram, this.byteFormat, this.jfaScale),
+      destroy: (views) => views.destroy(),
+    }).current!;
   }
 
   setLightingOptions(debugBounce: boolean | undefined, scriptBounce: boolean | undefined,
@@ -519,6 +524,7 @@ export class RcPipeline {
       this.bind(u.uWorld, 0, this.shared.worldTexture);
       this.bind(u.uPalette, 1, this.shared.palette);
       gl.uniform2i(u.uZoneOrigin, frame.zoneX, frame.zoneY);
+      if (this.openAir !== undefined) gl.uniform1i(u.uOpenAir, this.openAir);
     }
     gl.bindVertexArray(this.shared.lightVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.shared.lightBuffer);

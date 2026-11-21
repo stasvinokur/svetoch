@@ -48,6 +48,19 @@ void main() {
     oColor = vec4(encodeRadiance(skyBackdrop(gl_FragCoord.xy + uSkyView.xy)), 1.0);
     return;
   }
+#ifdef CAVE_MATERIALS
+  if (geometry.b > 0.49 && geometry.a < 0.875) {
+    vec3 backdrop = skyBackdrop(gl_FragCoord.xy + uSkyView.xy);
+    vec4 emission = decodeRay(texelFetch(uEmission, texel, 0));
+    if (emission.a < 0.5) {
+      float glow = mix(0.3, 0.06, smoothstep(0.5, 1.0, geometry.b));
+      backdrop += emission.rgb * glow;
+    }
+    // For a regular flare, P10 draws the bright sprite over the sky.
+    oColor = vec4(encodeRadiance(backdrop), 1.0);
+    return;
+  }
+#endif
 #endif
   vec3 albedo = texelFetch(uAlbedo, texel, 0).rgb;
   vec4 emission = decodeRay(texelFetch(uEmission, texel, 0));

@@ -25,6 +25,7 @@
 }
 
 .xray-options[hidden] { display: none; }
+.xray-open-error:empty { display: none; }
 
 .xray-heading { justify-content: space-between; }
 .xray-heading h2 { margin: 0; font-size: 1rem; }

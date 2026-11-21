@@ -129,6 +129,25 @@ describe("XRay", () => {
     expect(xray.amortize).toBe(true);
   });
 
+  it("disables the stress lights and clears both timings when changing preset", () => {
+    const renderer = new MemoryRendererDebug();
+    let enabled = false;
+    const xray = new XRay(renderer, (active) => { enabled = active; });
+    xray.toggle();
+    xray.toggleStress();
+    expect(enabled).toBe(true);
+    xray.rcBefore = 2;
+    xray.rcAfter = 2.5;
+
+    renderer.lightingPreset = "low";
+    xray.syncPreset();
+    expect(xray.isOpen).toBe(true);
+    expect(xray.stressEnabled).toBe(false);
+    expect(enabled).toBe(false);
+    expect(xray.rcBefore).toBeNull();
+    expect(xray.rcAfter).toBeNull();
+  });
+
   it("requests one sync attempt when open with non-reliable timers and after invalidation", () => {
     const renderer = new MemoryRendererDebug();
     const xray = new XRay(renderer);

@@ -1,8 +1,10 @@
+from io import BytesIO
 from itertools import combinations
 import json
 
-from PIL import Image
+from PIL import Image, ImageChops
 from playwright.sync_api import expect
+import pytest
 
 from test_gi_sandbox import canvas_point, gi_page, luminance
 
@@ -23,6 +25,36 @@ def screenshot_histogram(canvas, path):
 
 def histogram_distance(first, second):
     return sum(abs(a - b) for a, b in zip(first, second, strict=True)) * 0.5
+
+
+def capture_canvas(canvas):
+    data = canvas.screenshot(style=".xray-panel { visibility: hidden !important; }")
+    with Image.open(BytesIO(data)) as image:
+        return image.convert("RGB")
+
+
+def capture_when(page, canvas, ready, timeout_ms=6_000):
+    """Poll canvas captures until `ready` holds: ray overlays follow the cursor a few frames late
+    under SwiftShader, so a fixed frame count is flaky."""
+    waited = 0
+    while True:
+        shot = capture_canvas(canvas)
+        if ready(shot) or waited >= timeout_ms:
+            return shot
+        page.wait_for_timeout(100)
+        waited += 100
+
+
+def changed_probe_pixels(before, after, point):
+    x, y = point
+    box = (
+        round((x - 40) * before.width / 640), round((y - 40) * before.height / 360),
+        round((x + 40) * before.width / 640), round((y + 40) * before.height / 360),
+    )
+    difference = ImageChops.difference(before.crop(box), after.crop(box))
+    red, green, blue = difference.split()
+    histogram = ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()
+    return sum(histogram[13:])
 
 
 def test_xray_views_capture_distinct_pixels_and_close_to_final(demo_url, gi_page, tmp_path):
@@ -181,7 +213,7 @@ def test_xray_auto_measures_without_gpu_timers(demo_url, gi_page):
     assert errors == []
 
 
-def test_xray_renders_jump_steps_far_cascades_normals_and_probe_rays(demo_url, gi_page, tmp_path):
+def test_xray_renders_jump_steps_far_cascades_and_normals(demo_url, gi_page, tmp_path):
     page, errors = gi_page
     page.goto(f"{demo_url}?skipintro=1&sandbox&q=low&fmt=8&lights=4")
     wait_for_frames(page)
@@ -208,10 +240,43 @@ def test_xray_renders_jump_steps_far_cascades_normals_and_probe_rays(demo_url, g
     assert histogram_distance(histograms["jfa"], last_jump) > 0.01
     for first, second in combinations(histograms, 2):
         assert histogram_distance(histograms[first], histograms[second]) > 0.02
+    assert errors == []
 
+
+@pytest.mark.parametrize(("quality", "format_arg", "pixel_format"),
+                         [("low", "&fmt=8", "RGBA8"), ("medium", "", "RGBA16F")])
+def test_xray_probe_rays_follow_the_cursor(demo_url, gi_page, quality, format_arg, pixel_format):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?sandbox&q={quality}{format_arg}&seed=1&lights=0")
+    wait_for_frames(page)
+    if pixel_format == "RGBA16F" and "RGBA8" in page.locator(".render-stats").inner_text():
+        pytest.skip("RGBA16F is unavailable in SwiftShader")
+    expect(page.locator(".render-stats")).to_contain_text(pixel_format)
+    canvas = page.locator("canvas")
+    canvas.focus()
+    page.keyboard.press("b")
+    expect(page.get_by_text("Отскок выкл")).to_be_visible()
+    page.keyboard.press("F1")
+    panel = page.locator("#xray-timing")
     panel.get_by_role("button", name="Каскад", exact=True).click()
-    page.mouse.move(*canvas_point(page, 142, 175))
-    wait_for_frames(page, 6)
+    panel.get_by_role("slider", name="Индекс каскада").press("ArrowRight")
+    expect(panel.get_by_role("slider", name="Индекс каскада")).to_have_value("1")
+
+    # Both probes stay left of the X-ray panel, which covers the right part of the canvas at the
+    # default viewport: a pointer over the panel leaves the canvas and clears the rays.
+    first, second = (60, 145), (230, 145)
+    page.mouse.move(0, 0)
+    wait_for_frames(page, 4)
+    no_hover = capture_canvas(canvas)
+    page.mouse.move(*canvas_point(page, *first))
+    first_hover = capture_when(page, canvas, lambda shot: changed_probe_pixels(no_hover, shot, first) > 20)
+    page.mouse.move(*canvas_point(page, *second))
+    second_hover = capture_when(page, canvas, lambda shot: changed_probe_pixels(first_hover, shot, second) > 20)
+
+    assert changed_probe_pixels(no_hover, first_hover, first) > 20
+    assert changed_probe_pixels(first_hover, second_hover, second) > 20
+    assert changed_probe_pixels(no_hover, second_hover, second) > 20
+    assert changed_probe_pixels(no_hover, second_hover, first) < 5
     assert page.evaluate("window.giProbe.canvas.getContext('webgl2').getError()") == 0
     assert errors == []
 

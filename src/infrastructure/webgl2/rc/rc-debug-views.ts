@@ -2,13 +2,14 @@ import type { RenderFrame } from "@app/dto/render-frame";
 import type { SceneLayer } from "@app/ports/renderer-debug";
 import type { CascadeLevel } from "@domain/engine/lighting/cascade-config";
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
+import { ResourceRegistry } from "../resource-registry";
 import debugFragment from "../shaders/rc/debug.frag.glsl?raw";
 import march from "../shaders/rc/march.glsl?raw";
 import probeFragment from "../shaders/rc/debug-probe.frag.glsl?raw";
 import raysVertex from "../shaders/rc/debug-rays.vert.glsl?raw";
 import raysFragment from "../shaders/rc/debug-rays.frag.glsl?raw";
 import meanFragment from "../shaders/rc/debug-mean.frag.glsl?raw";
-import type { RcResources } from "./rc-resources";
+import { RcResources } from "./rc-resources";
 
 const ALBEDO = 0;
 const EMISSION = 1;
@@ -18,6 +19,7 @@ const JUMP = 4;
 const NORMALS = 5;
 
 export class RcDebugViews {
+  private readonly registry = new ResourceRegistry();
   private readonly shader;
   private readonly probeShader;
   private readonly raysShader;
@@ -25,31 +27,44 @@ export class RcDebugViews {
   private readonly meanShader;
   private readonly indirect;
 
-  constructor(private readonly gl: WebGL2RenderingContext, resources: RcResources,
-    levels: readonly CascadeLevel[], private readonly sprites: boolean, private readonly byteFormat: boolean,
+  constructor(private readonly gl: WebGL2RenderingContext, levels: readonly CascadeLevel[],
+    private readonly sprites: boolean, private readonly byteFormat: boolean, jfaScale: number,
   ) {
-    this.shader = resources.program("rc_debug", debugFragment, [
-      "uTexture", "uOutput", "uViewOffset", "uMode", "uGrid",
-    ]);
-    this.probeShader = resources.program("rc_debug_probe", march + probeFragment, [
-      "uGeometry", "uDistance", "uRaySide", "uSpacing", "uInterval", "uProbePhase", "uProbe",
-    ]);
-    this.raysShader = resources.program("rc_debug_rays", raysFragment, [
-      "uTrace", "uEndpoint", "uGrid", "uProbe", "uRaySide", "uInterval", "uScale", "uOrigin", "uViewOffset",
-      "uByte", "uMarkers",
-    ], raysVertex);
-    const side = levels[levels.length - 1].raySide;
-    this.endpoints = resources.buffer(side, side, gl.NEAREST, gl.RGBA8);
-    this.meanShader = resources.program("rc_debug_mean", meanFragment, ["uMerged", "uSide", "uDirections"]);
-    this.indirect = levels.map(({ columns, rows }, index) => {
-      if (index === 0) return null;
-      const mean = resources.texture(columns, rows, resources.format, resources.filter);
-      const directions = sprites
-        ? Array.from({ length: 3 }, () => resources.texture(columns, rows, resources.format, resources.filter))
-        : [];
-      return { target: resources.target(columns, rows, [mean, ...directions]), directions };
-    });
+    const resources = new RcResources(gl, this.registry, byteFormat, jfaScale);
+    try {
+      this.shader = resources.program("rc_debug", debugFragment, [
+        "uTexture", "uOutput", "uViewOffset", "uMode", "uGrid",
+      ]);
+      this.probeShader = resources.program("rc_debug_probe", march + probeFragment, [
+        "uGeometry", "uDistance", "uRaySide", "uSpacing", "uInterval", "uProbePhase", "uProbe",
+      ]);
+      this.raysShader = resources.program("rc_debug_rays", raysFragment, [
+        "uTrace", "uEndpoint", "uGrid", "uProbe", "uRaySide", "uInterval", "uScale", "uOrigin", "uViewOffset",
+        "uByte", "uMarkers",
+      ], raysVertex);
+      const side = levels[levels.length - 1].raySide;
+      this.endpoints = resources.buffer(side, side, gl.NEAREST, gl.RGBA8);
+      this.meanShader = resources.program("rc_debug_mean", meanFragment, ["uMerged", "uSide", "uDirections"]);
+      this.indirect = levels.map(({ columns, rows }, index) => {
+        if (index === 0) return null;
+        const mean = resources.texture(columns, rows, resources.format, resources.filter);
+        const directions = sprites
+          ? Array.from({ length: 3 }, () => resources.texture(columns, rows, resources.format, resources.filter))
+          : [];
+        return { target: resources.target(columns, rows, [mean, ...directions]), directions };
+      });
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) throw new Error(`RC: ошибка ресурсов рентгена (0x${error.toString(16)})`);
+    } catch (error) {
+      this.destroy();
+      while (!gl.isContextLost() && gl.getError() !== gl.NO_ERROR) {}
+      throw error;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
   }
+
+  destroy(): void { this.registry.destroy(); }
 
   drawScene(texture: WebGLTexture, layer: SceneLayer, frame: RenderFrame): void {
     this.draw(texture, layer === "albedo" ? ALBEDO : EMISSION, frame);

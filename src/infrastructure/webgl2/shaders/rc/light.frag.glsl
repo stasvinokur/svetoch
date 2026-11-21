@@ -6,6 +6,9 @@ uniform vec2 uZone;
 uniform sampler2D uWorld;
 uniform sampler2D uPalette;
 uniform ivec2 uZoneOrigin;
+#ifdef OUTDOOR_SKY
+uniform int uOpenAir;
+#endif
 layout(location = 0) out vec4 oGeometry;
 layout(location = 1) out vec4 oEmission;
 #else
@@ -32,7 +35,12 @@ void main() {
     payload = clamp((gl_FragCoord.xy + outward * toBackdrop) / uZone, 0.0, 1.0);
   }
   // B marks a GI disk and stores its radial coordinate for the surface resolve.
-  oGeometry = vec4(payload, 0.5 + 0.5 * radial, 1.0);
+  float occupied = 1.0;
+#ifdef OUTDOOR_SKY
+  // Both values are occupied for tracing; P9 distinguishes disks over open air.
+  if (id == uOpenAir) occupied = 0.75;
+#endif
+  oGeometry = vec4(payload, 0.5 + 0.5 * radial, occupied);
   oEmission = vec4(encodeRadiance(vEmission), visibleDisk ? 0.0 : 1.0);
 #else
   oAlbedo = vec4(0.0);

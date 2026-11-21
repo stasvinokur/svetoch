@@ -55,6 +55,8 @@ function button(label: string): HTMLButtonElement {
 export class XRayPanel {
   private readonly panel = document.createElement("section");
   private readonly toggle = button("F1 Рентген");
+  private readonly closeButton = button("×");
+  private readonly openError = document.createElement("span");
   private readonly viewButtons = new Map<DebugView, HTMLButtonElement>();
   private readonly layers = document.createElement("div");
   private readonly albedo = button("Альбедо");
@@ -81,6 +83,7 @@ export class XRayPanel {
   private readonly copyStatus = document.createElement("p");
   private readonly reportField = document.createElement("input");
   private frameP95: number | null = null;
+  private returnFocus: HTMLButtonElement | null = null;
 
   constructor(
     private readonly screen: DemoScreen,
@@ -100,16 +103,17 @@ export class XRayPanel {
     this.toggle.setAttribute("aria-controls", panel.id);
     this.toggle.setAttribute("aria-expanded", "false");
     this.toggle.addEventListener("click", () => { if (this.available()) this.togglePanel(); });
-    hud.append(this.toggle);
+    this.openError.className = "xray-open-error";
+    this.openError.setAttribute("role", "alert");
+    hud.append(this.toggle, this.openError);
 
     const heading = document.createElement("h2");
     heading.textContent = "Рентген движка";
-    const close = button("×");
-    close.setAttribute("aria-label", "Закрыть рентген");
-    close.addEventListener("click", this.togglePanel);
+    this.closeButton.setAttribute("aria-label", "Закрыть рентген");
+    this.closeButton.addEventListener("click", this.togglePanel);
     const header = document.createElement("div");
     header.className = "xray-heading";
-    header.append(heading, close);
+    header.append(heading, this.closeButton);
 
     const views = document.createElement("div");
     views.className = this.layers.className = this.cascades.className = "xray-options";
@@ -254,12 +258,29 @@ export class XRayPanel {
   }
 
   private readonly togglePanel = (focus: boolean | Event = true): void => {
-    this.xray.toggle();
+    const trigger = document.activeElement;
+    try {
+      this.xray.toggle();
+    } catch (error) {
+      this.openError.textContent = "Не удалось открыть рентген. Игра продолжается.";
+      console.warn(this.openError.textContent, error);
+      return;
+    }
+    this.openError.textContent = "";
     this.panel.hidden = !this.isOpen;
     this.toggle.setAttribute("aria-expanded", String(this.isOpen));
     this.reportField.hidden = true;
     this.copyStatus.textContent = "";
-    if (focus !== false) this.focusCanvas();
+    if (this.isOpen) {
+      this.returnFocus = trigger instanceof HTMLButtonElement && trigger !== this.toggle
+        && this.screen.stage.contains(trigger) ? trigger : null;
+      if (this.returnFocus) this.closeButton.focus({ preventScroll: true });
+      else if (focus !== false) this.focusCanvas();
+    } else {
+      this.returnFocus?.focus({ preventScroll: true });
+      if (document.activeElement !== this.returnFocus) this.focusCanvas();
+      this.returnFocus = null;
+    }
     this.updateView();
     this.changed();
   };

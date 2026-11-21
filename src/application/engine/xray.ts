@@ -34,15 +34,17 @@ export class XRay {
   }
 
   toggle(): void {
-    this.open = !this.open;
     if (!this.open) {
-      this.bounceOverride = this.amortizeOverride = undefined;
-      this.applyOptions();
-      if (this.stress) this.toggleStress();
-      this.rcBefore = this.rcAfter = null;
+      this.applySelection();
+      this.open = true;
+      this.invalidateSync();
+      return;
     }
-    this.invalidateSync();
-    this.apply();
+    this.renderer.setDebugView(FINAL);
+    this.open = false;
+    this.bounceOverride = this.amortizeOverride = undefined;
+    this.applyOptions();
+    if (this.stress) this.toggleStress();
   }
 
   invalidateSync(): void { this.syncPending = this.open; }
@@ -101,14 +103,15 @@ export class XRay {
 
   syncPreset(): void {
     this.selectCascade(this.index);
+    if (this.stress) this.toggleStress();
     this.rcBefore = this.rcAfter = null;
   }
 
   private apply(): void {
-    if (!this.open) {
-      this.renderer.setDebugView(FINAL);
-      return;
-    }
+    if (this.open) this.applySelection();
+  }
+
+  private applySelection(): void {
     const view = this.view;
     if (view === "final") this.renderer.setDebugView({ view, probe: this.index });
     else if (view === "scene") this.renderer.setDebugView({ view, layer: this.layer });
