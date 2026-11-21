@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 from datetime import datetime, timezone
 from html import unescape
 from pathlib import Path, PurePosixPath
@@ -7,7 +8,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from tools.package import STARTUP_LIMIT, STARTUP_WARNING, package_build, plan_archive
+from tools.package import PROJECT, STARTUP_LIMIT, STARTUP_WARNING, credits_html, package_build, plan_archive
 from tools.serve_like_host import DEFAULT_PROFILE
 
 
@@ -65,7 +66,8 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
         assert build["css"] == ["assets/shared-4162436445665f34.css", "assets/main-4162436445665f32.css"]
         chunk = "assets/chunk-4162436445665f33.js"
         tile = "assets/tile-4162436445665f35.png"
-        assert set(names) == {"index.html", "version.json", "license.html", build["entry"], *build["css"], chunk, tile}
+        assert set(names) == {"index.html", "version.json", "license.html", "credits.html",
+                              build["entry"], *build["css"], chunk, tile}
         assert set(plan.files) == set(names)
         assert {PurePosixPath(name).suffix for name in plan.files} <= DEFAULT_PROFILE.allowed_extensions
         assert zipped.read("index.html") == (project / "bootstrap" / "index.html").read_bytes()
@@ -74,7 +76,7 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
         for name in names:
             assert zipped.read(name) == (project / "dist" / name).read_bytes()
         assert plan.total_bytes == sum(entry.file_size for entry in zipped.infolist())
-        assert plan.startup_bytes == plan.total_bytes - zipped.getinfo("license.html").file_size
+        assert plan.startup_bytes == plan.total_bytes - plan.files["license.html"] - plan.files["credits.html"]
         assert {entry.date_time for entry in zipped.infolist()} == {(2026, 11, 21, 15, 0, 0)}
 
     expected = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -190,7 +192,8 @@ def test_startup_limits_follow_static_graph_not_directory_names(project, lazy_gr
     assert plan.startup_warning
     assert plan.pyodide_bytes == STARTUP_LIMIT + 1
     assert plan.lazy_bytes == (STARTUP_LIMIT + 1) + (project / "dist/assets/support-4162436445665f37.js").stat().st_size
-    assert plan.total_bytes - plan.startup_bytes - plan.lazy_bytes - plan.pyodide_bytes == plan.files["license.html"]
+    notices = plan.files["license.html"] + plan.files["credits.html"]
+    assert plan.total_bytes - plan.startup_bytes - plan.lazy_bytes - plan.pyodide_bytes == notices
     manifest = archive.with_suffix(".manifest.txt").read_text()
     assert f"Отложенные файлы Vite: {plan.lazy_bytes} Б" in manifest
     assert f"Дистрибутив py/: {plan.pyodide_bytes} Б" in manifest
@@ -235,6 +238,34 @@ def test_packages_license_and_third_party_notices(project):
     assert {"license.html", pinned, named_notice} <= plan.files.keys()
     manifest = archive.with_suffix(".manifest.txt").read_text()
     assert all(name in manifest for name in ("license.html", pinned, named_notice))
+
+
+def test_credits_escapes_markup_and_links_only_web_urls():
+    page = credits_html('<script> [A & B](https://example.test/?n="one"&m=2) [bad](javascript:alert(1))')
+    assert '&lt;script&gt;' in page
+    assert '<a href="https://example.test/?n=&quot;one&quot;&amp;m=2">A &amp; B</a>' in page
+    assert '[bad](javascript:alert(1))' in page
+    assert page.count("<a ") == 1
+
+
+def test_real_dist_packages_release_credits(tmp_path):
+    dist = PROJECT / "dist"
+    if not (dist / ".vite" / "manifest.json").is_file():
+        pytest.skip("Для проверки реального dist/ выполните pnpm build")
+    shutil.copytree(dist, tmp_path / "dist")
+    shutil.copytree(PROJECT / "bootstrap", tmp_path / "bootstrap")
+    for name in ("package.json", "LICENSE"):
+        shutil.copyfile(PROJECT / name, tmp_path / name)
+
+    archive, plan = package_build(tmp_path, COMMIT, BUILT_AT)
+    with ZipFile(archive) as zipped:
+        assert {"license.html", "credits.html", "py/314.0.8/pyodide-license.html"} <= set(zipped.namelist())
+        credits = zipped.read("credits.html").decode("utf-8")
+        for phrase in ("Suno", "MPL-2.0", "PSF", "Radiance Cascades", "Права на треки"):
+            assert phrase in credits
+        assert '<a href="https://docs.python.org/3/license.html">' in credits
+    manifest = archive.with_suffix(".manifest.txt").read_text(encoding="utf-8")
+    assert f'{plan.files["credits.html"]:>10} Б  credits.html' in manifest.splitlines()
 
 
 def test_packages_pinned_pyodide_files_and_content_hashes_off_graph(project):

@@ -225,11 +225,11 @@ def smoke_browser(playwright: Playwright, name: str, url: str, expected: Mapping
         browser.close()
 
 
-def smoke_url(url: str, browsers: list[str], expected: Mapping[str, str]) -> int:
+def smoke_url(url: str, browsers: list[str], expected: Mapping[str, str], *, strict: bool = False) -> int:
     print(f"Проверяем {url}", flush=True)
     print(f'{"Браузер":<10}  {"Итог":<5}  Причина', flush=True)
     failed = False
-    rendered = False
+    rendered = 0
     with sync_playwright() as playwright:
         for name in browsers:
             try:
@@ -240,13 +240,15 @@ def smoke_url(url: str, browsers: list[str], expected: Mapping[str, str]) -> int
                 print(f"{name:<10}  {'FAIL':<5}  {reason}", flush=True)
             else:
                 if report.rendering == Rendering.FRAME:
-                    rendered = True
+                    rendered += 1
                     print(f"{name:<10}  {'OK':<5}  canvas отрисован", flush=True)
                 else:
                     print(f"{name:<10}  {'SKIP':<5}  WebGL2 недоступен, показано сообщение", flush=True)
     if not rendered:
         print("Ни один браузер не отрисовал кадр", file=sys.stderr)
-    return int(failed or not rendered)
+    elif strict and rendered != len(browsers):
+        print("В строгом режиме кадр должен отрисоваться в каждом браузере", file=sys.stderr)
+    return int(failed or not rendered or (strict and rendered != len(browsers)))
 
 
 def main() -> int:
@@ -257,8 +259,11 @@ def main() -> int:
     parser.add_argument("--commit", help="ожидаемый коммит живой сборки")
     parser.add_argument("--entry", help="ожидаемый путь к entry живой сборки")
     parser.add_argument("--browser", choices=BROWSER_ARGS, help="проверить один браузер")
+    parser.add_argument("--strict", action="store_true",
+                        help="требовать кадр во всех выбранных браузерах (по умолчанию без --browser)")
     args = parser.parse_args()
     browsers = [args.browser] if args.browser else list(BROWSER_ARGS)
+    strict = args.strict or args.browser is None
     flags = {key: getattr(args, key) for key in BUILD_FIELDS}
     if args.zip is not None and any(value is not None for value in flags.values()):
         parser.error("используйте --zip или --version, --commit и --entry")
@@ -274,12 +279,12 @@ def main() -> int:
     try:
         expected = archive_build(args.zip) if args.zip is not None else flags
         if args.url is not None:
-            return smoke_url(args.url, browsers, expected)
+            return smoke_url(args.url, browsers, expected, strict=strict)
         with TemporaryDirectory(prefix="svetoch-smoke-") as temporary:
             destination = Path(temporary)
             unpack_archive(args.zip, destination)
             with serve_build(index_files(destination)) as url:
-                return smoke_url(url, browsers, expected)
+                return smoke_url(url, browsers, expected, strict=strict)
     except (OSError, ValueError, BadZipFile, Error) as error:
         print(f"Не удалось выполнить smoke: {error}", file=sys.stderr)
         return 1

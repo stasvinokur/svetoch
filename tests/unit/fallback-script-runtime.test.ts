@@ -1,7 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { ScriptEvent, ScriptRuntimeState } from "@app/ports/script-runtime";
 import { FallbackScriptRuntime, type PythonLoader, type PythonSession } from "@infra/pyodide/fallback-script-runtime";
-import type { PythonSource } from "@infra/pyodide/worker-protocol";
 
 class FakePython implements PythonSession {
   closed = false;
@@ -33,15 +32,15 @@ function observe(loader: PythonLoader, timeout = 8000) {
   };
 }
 
-test("uses py-lite during own loading, then runs full Python without requesting the CDN", async () => {
-  const requested: PythonSource[] = [];
+test("uses py-lite during own loading, then runs full Python", async () => {
+  let attempts = 0;
   const session = new FakePython();
-  const observed = observe(async (source, progress) => {
-    requested.push(source);
+  const observed = observe(async (progress) => {
+    attempts++;
     progress(23, 42);
     return session;
   });
-  expect(requested).toEqual([]);
+  expect(attempts).toBe(0);
   observed.runtime.load();
   expect(observed.state()).toMatchObject({ status: "loading", source: "own", loaded: 23, total: 42 });
   observed.run("world.light(color='red')");
@@ -53,43 +52,48 @@ test("uses py-lite during own loading, then runs full Python without requesting 
   expect(observed.events.slice(-2)).toEqual([
     { type: "output", text: "1+1" }, { type: "complete", result: "2", commands: [] },
   ]);
-  expect(requested).toEqual(["own"]);
+  expect(attempts).toBe(1);
 });
 
 test("falls back on network error and timeout, then retries own on request", async () => {
-  const requested: PythonSource[] = [];
+  let attempts = 0;
   const delayed = new FakePython();
   let resolveDelayed!: (session: PythonSession) => void;
-  const observed = observe(async (source) => {
-    requested.push(source);
-    if (requested.length === 1) throw new Error("HTTP 404");
-    if (source === "cdn") return new Promise((resolve) => { resolveDelayed = resolve; });
+  const observed = observe(async () => {
+    attempts++;
+    if (attempts === 1) throw new Error("HTTP 404");
+    if (attempts === 2) return new Promise((resolve) => { resolveDelayed = resolve; });
     return new FakePython();
   }, 15);
   observed.runtime.load();
   await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "failed", source: "py-lite" }));
-  expect(observed.state()?.error).toContain("истекло время");
-  expect(requested).toEqual(["own", "cdn"]);
+  expect(observed.state()?.error).toContain("HTTP 404");
+  expect(attempts).toBe(1);
   observed.run("world.clear()");
   expect(observed.events.at(-1)).toMatchObject({ type: "complete", commands: [{ type: "clear" }] });
+
+  observed.runtime.load();
+  await vi.waitFor(() => expect(observed.state()?.error).toContain("истекло время"));
+  expect(observed.state()).toMatchObject({ status: "failed", source: "py-lite" });
+  expect(attempts).toBe(2);
+
   observed.runtime.load();
   resolveDelayed(delayed);
   await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", source: "own" }));
   expect(delayed.closed).toBe(true);
-  expect(requested).toEqual(["own", "cdn", "own"]);
+  expect(attempts).toBe(3);
+  expect(observed.states.map(({ source }) => source)).toEqual([
+    null, "own", "py-lite", "own", "py-lite", "own", "own",
+  ]);
 });
 
 test("restarts the interrupted worker and keeps game commands available during loading", async () => {
   const busy = new FakePython(true);
   const clean = new FakePython();
-  const requested: PythonSource[] = [];
-  const observed = observe(async (source) => {
-    requested.push(source);
-    if (requested.length === 1) throw new Error("own failed");
-    return requested.length === 2 ? busy : clean;
-  });
+  const sessions = [busy, clean];
+  const observed = observe(async () => sessions.shift()!);
   observed.runtime.load();
-  await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", source: "cdn" }));
+  await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", source: "own" }));
   observed.run("while True: pass");
   expect(observed.state()?.status).toBe("running");
   observed.runtime.interrupt();
@@ -98,5 +102,5 @@ test("restarts the interrupted worker and keeps game commands available during l
   observed.run("world.clear()");
   expect(observed.events.at(-1)?.type).toBe("complete");
   await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", source: "own" }));
-  expect(requested).toEqual(["own", "cdn", "own"]);
+  expect(sessions).toEqual([]);
 });

@@ -1,17 +1,19 @@
 import type { loadPyodide as loadPyodideType } from "pyodide";
 import { MAX_SCRIPT_COMMANDS } from "@domain/engine/scripting/script-limits";
 import { SCRIPT_HELP } from "./help";
-import type { WorkerReply, WorkerRequest } from "./worker-protocol";
+import { MAX_WORKER_TEXT_LENGTH, TRUNCATED_OUTPUT, type CellOutcome, type WorkerReply,
+  type WorkerRequest } from "./worker-protocol";
 import svetoch from "./svetoch.py?raw";
 
 const send = (message: WorkerReply) => self.postMessage(message);
 const nativeFetch = globalThis.fetch.bind(globalThis);
 const nativeStreaming = WebAssembly.instantiateStreaming;
-const MAX_OUTPUT_CHARS = 65_536;
 const MAX_OUTPUT_LINES = 256;
 let runCell: ((source: string, firstId: number) => string) | undefined;
+let activeRunId: number | undefined;
 let outputChars = 0;
 let outputLines = 0;
+let outputTruncated = false;
 
 function failure(error: unknown): void {
   send({ type: "failed", text: error instanceof Error ? error.message : String(error) });
@@ -88,9 +90,13 @@ class CellOutput {
   constructor(private readonly type: "output" | "error") {}
 
   readonly write = (buffer: Uint8Array): number => {
-    const remaining = MAX_OUTPUT_CHARS - outputChars - this.tail.length;
-    if (remaining > 0 && outputLines < MAX_OUTPUT_LINES) {
-      this.append(this.decoder.decode(buffer.subarray(0, remaining), { stream: true }));
+    if (activeRunId === undefined) return buffer.length;
+    const remaining = outputLines < MAX_OUTPUT_LINES
+      ? Math.max(0, MAX_WORKER_TEXT_LENGTH - outputChars - this.tail.length) : 0;
+    const length = Math.min(buffer.length, remaining);
+    if (length < buffer.length) outputTruncated = true;
+    if (length > 0) {
+      this.append(this.decoder.decode(buffer.subarray(0, length), { stream: true }));
     }
     return buffer.length;
   };
@@ -108,11 +114,16 @@ class CellOutput {
   }
 
   private line(text: string): void {
-    if (outputLines === MAX_OUTPUT_LINES || outputChars >= MAX_OUTPUT_CHARS) return;
-    const clipped = text.slice(0, MAX_OUTPUT_CHARS - outputChars);
+    if (activeRunId === undefined) return;
+    if (outputLines === MAX_OUTPUT_LINES || outputChars >= MAX_WORKER_TEXT_LENGTH) {
+      outputTruncated = true;
+      return;
+    }
+    const clipped = text.slice(0, MAX_WORKER_TEXT_LENGTH - outputChars);
+    if (clipped.length < text.length) outputTruncated = true;
     outputChars += clipped.length;
     outputLines++;
-    send({ type: this.type, text: clipped });
+    send({ type: this.type, runId: activeRunId, text: clipped });
   }
 }
 
@@ -120,16 +131,15 @@ const stdout = new CellOutput("output");
 const stderr = new CellOutput("error");
 
 async function load(request: Extract<WorkerRequest, { type: "load" }>): Promise<void> {
-  const { source, indexURL } = request;
-  const own = source === "own";
+  const { indexURL } = request;
   const relative = (path: string) => new URL(path, indexURL).href;
   const wasm = relative("pyodide.asm.wasm");
-  const stdLibURL = relative(own ? "python_stdlib.data" : "python_stdlib.zip");
+  const stdLibURL = relative("python_stdlib.data");
   trackDownloads(wasm, stdLibURL);
   WebAssembly.instantiateStreaming = instantiateWasm;
   try {
-    const loader = relative(own ? "pyodide.js" : "pyodide.mjs");
-    const assembly = relative(own ? "pyodide.asm.js" : "pyodide.asm.mjs");
+    const loader = relative("pyodide.js");
+    const assembly = relative("pyodide.asm.js");
     const [{ loadPyodide }, { default: createPyodideModule }, lockFileContents] = await Promise.all([
       import(/* @vite-ignore */ loader) as Promise<{ loadPyodide: typeof loadPyodideType }>,
       import(/* @vite-ignore */ assembly),
@@ -164,18 +174,22 @@ self.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
     void load(request);
     return;
   }
+  const { runId, source, firstId } = request;
+  activeRunId = runId;
   outputChars = outputLines = 0;
-  let reply: WorkerReply;
+  outputTruncated = false;
+  let outcome: CellOutcome;
   try {
     if (!runCell) throw new Error("Python ещё загружается");
-    const { commands, result, error } = JSON.parse(runCell(request.source, request.firstId));
-    reply = typeof error === "string" ? { type: "error", text: error }
+    const { commands, result, error } = JSON.parse(runCell(source, firstId));
+    outcome = typeof error === "string" ? { type: "error", text: error }
       : { type: "complete", commands, result: result ?? undefined };
   } catch (error) {
-    reply = { type: "error", text: String(error) };
+    outcome = { type: "error", text: String(error) };
   }
   stdout.finish();
   stderr.finish();
-  send(reply);
-  send({ type: "done" });
+  activeRunId = undefined;
+  if (outputTruncated) send({ type: "output", runId, text: TRUNCATED_OUTPUT });
+  send({ type: "done", runId, outcome });
 });

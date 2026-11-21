@@ -1,13 +1,19 @@
 import type { ScriptEvent, ScriptRuntime } from "@app/ports/script-runtime";
 import { FallbackScriptRuntime, type PythonLoader } from "./fallback-script-runtime";
-import type { WorkerReply, WorkerRequest } from "./worker-protocol";
+import { validateWorkerReply, type WorkerRequest } from "./worker-protocol";
 
 const VERSION = "314.0.8";
-const CDN = `https://cdn.jsdelivr.net/pyodide/v${VERSION}/full/`;
 
-const loadWorker: PythonLoader = (source, progress, signal) => new Promise((resolve, reject) => {
+const loadWorker: PythonLoader = (progress, signal) => new Promise((resolve, reject) => {
   const worker = new Worker(new URL("./py.worker.ts", import.meta.url), { type: "module" });
-  let pending: { emit: (event: ScriptEvent) => void; done: () => void; fail: (error: Error) => void } | undefined;
+  let pending: {
+    runId: number;
+    emit: (event: ScriptEvent) => void;
+    done: () => void;
+    fail: (error: Error) => void;
+  } | undefined;
+  let nextRunId = 1;
+  let loading = true;
   let closed = false;
 
   function close(error = new Error("Воркер остановлен")): void {
@@ -28,11 +34,16 @@ const loadWorker: PythonLoader = (source, progress, signal) => new Promise((reso
     worker.postMessage(message);
   }
 
-  worker.onmessage = (event: MessageEvent<WorkerReply>) => {
-    const reply = event.data;
+  worker.onmessage = (event: MessageEvent<unknown>) => {
+    if (closed) return;
+    const active = pending;
+    const reply = validateWorkerReply(event.data, active ? { status: "running", runId: active.runId }
+      : { status: loading ? "loading" : "idle" });
+    if (!reply) return;
     switch (reply.type) {
       case "progress": progress(reply.loaded, reply.total); break;
       case "ready":
+        loading = false;
         resolve({
           run(source, firstId, emit) {
             return new Promise((done, fail) => {
@@ -40,16 +51,28 @@ const loadWorker: PythonLoader = (source, progress, signal) => new Promise((reso
                 fail(new Error("Воркер Python завершился"));
                 return;
               }
-              pending = { emit, done, fail };
-              send({ type: "run", source, firstId });
+              if (pending) {
+                fail(new Error("Ячейка уже выполняется"));
+                return;
+              }
+              const runId = nextRunId++;
+              pending = { runId, emit, done, fail };
+              send({ type: "run", runId, source, firstId });
             });
           },
           close,
         });
         break;
       case "failed": close(new Error(reply.text)); break;
-      case "done": pending?.done(); pending = undefined; break;
-      default: pending?.emit(reply);
+      case "done":
+        pending = undefined;
+        try {
+          active?.emit(reply.outcome);
+        } finally {
+          active?.done();
+        }
+        break;
+      default: active?.emit({ type: reply.type, text: reply.text });
     }
   };
   worker.onerror = (event) => {
@@ -58,8 +81,8 @@ const loadWorker: PythonLoader = (source, progress, signal) => new Promise((reso
   };
   worker.onmessageerror = () => close(new Error("Не удалось прочитать ответ воркера Python"));
   signal.addEventListener("abort", abort, { once: true });
-  const indexURL = source === "own" ? new URL(`./py/${VERSION}/`, document.baseURI).href : CDN;
-  send({ type: "load", source, indexURL });
+  const indexURL = new URL(`./py/${VERSION}/`, location.href).href;
+  send({ type: "load", indexURL });
 });
 
 export function createScriptRuntime(): ScriptRuntime {

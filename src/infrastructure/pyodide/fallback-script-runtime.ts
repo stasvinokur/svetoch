@@ -1,7 +1,6 @@
 import type { ScriptEvent, ScriptRuntime, ScriptRuntimeState } from "@app/ports/script-runtime";
 import { MAX_SCRIPT_COMMANDS } from "@domain/engine/scripting/script-limits";
 import { runPyLite } from "./py-lite";
-import type { PythonSource } from "./worker-protocol";
 
 export interface PythonSession {
   run(source: string, firstId: number, emit: (event: ScriptEvent) => void): Promise<void>;
@@ -9,10 +8,9 @@ export interface PythonSession {
 }
 
 export type PythonLoader = (
-  source: PythonSource, progress: (loaded: number, total: number) => void, signal: AbortSignal,
+  progress: (loaded: number, total: number) => void, signal: AbortSignal,
 ) => Promise<PythonSession>;
 
-const SOURCES: readonly PythonSource[] = ["own", "cdn"];
 const MAX_SOURCE_LENGTH = 32_768;
 
 function message(error: unknown): string {
@@ -39,45 +37,33 @@ export class FallbackScriptRuntime implements ScriptRuntime {
   }
 
   load(): void {
-    if (this.state.status === "idle" || this.state.status === "failed") void this.loadFrom(SOURCES);
+    if (this.state.status === "idle" || this.state.status === "failed") void this.loadOwn();
   }
 
-  private async loadFrom(sources: readonly PythonSource[]): Promise<void> {
-    const errors: string[] = [];
-    for (const source of sources) {
-      let loaded = 0;
-      let total = 0;
-      this.set({ status: "loading", source, loaded, total, error: errors.at(-1) });
-      const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const deadline = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error("истекло время загрузки"));
-            controller.abort();
-          }, this.timeoutMs);
-        });
-        const incoming = this.loader(source, (bytes, size) => {
-          if (controller.signal.aborted) return;
-          loaded = bytes;
-          total = size;
-          this.set({ ...this.state, loaded, total });
-        }, controller.signal).then((session) => {
-          if (controller.signal.aborted) session.close();
-          return session;
-        });
-        this.session = await Promise.race([incoming, deadline]);
-        this.set({ status: "ready", source, loaded, total });
-        return;
-      } catch (error) {
-        controller.abort();
-        errors.push(`${source}: ${message(error)}`);
-      } finally {
-        clearTimeout(timer);
-      }
+  private async loadOwn(): Promise<void> {
+    this.set({ status: "loading", source: "own", loaded: 0, total: 0 });
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("истекло время загрузки")), this.timeoutMs);
+      });
+      const incoming = this.loader((loaded, total) => {
+        if (controller.signal.aborted || this.state.status !== "loading") return;
+        this.set({ ...this.state, loaded, total });
+      }, controller.signal).then((session) => {
+        if (controller.signal.aborted) session.close();
+        return session;
+      });
+      this.session = await Promise.race([incoming, deadline]);
+      this.set({ ...this.state, status: "ready" });
+    } catch (error) {
+      controller.abort();
+      this.set({ status: "failed", source: "py-lite", loaded: 0, total: 0,
+        error: `Не удалось загрузить Python со своего сервера. ${message(error)}` });
+    } finally {
+      clearTimeout(timer);
     }
-    this.set({ status: "failed", source: "py-lite", loaded: 0, total: 0,
-      error: `Не удалось загрузить Python. ${errors.join(" · ")}` });
   }
 
   run(source: string, emit: (event: ScriptEvent) => void): void {
@@ -127,6 +113,6 @@ export class FallbackScriptRuntime implements ScriptRuntime {
     this.session = undefined;
     session.close();
     emit({ type: "error", text: "Выполнение остановлено. Python перезапускается, переменные сброшены." });
-    void this.loadFrom(SOURCES);
+    void this.loadOwn();
   }
 }

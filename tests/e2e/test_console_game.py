@@ -117,10 +117,9 @@ def test_python_error_keeps_rendering_and_ctrl_c_restarts_worker(demo_url, gi_pa
     assert errors == []
 
 
-def test_py_lite_works_when_both_download_sources_are_blocked(demo_url, gi_page):
+def test_py_lite_works_when_own_download_is_blocked(demo_url, gi_page):
     page, _ = gi_page
-    page.route("**/py/**", lambda route: route.abort())
-    page.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
+    page.route(f"{demo_url.rstrip('/')}/py/**", lambda route: route.abort())
     start_zone(page, demo_url)
     page.keyboard.press("Backquote")
     expect(page.get_by_role("button", name="Повторить")).to_be_visible(timeout=25_000)

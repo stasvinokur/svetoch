@@ -60,12 +60,33 @@ def test_live_smoke_passes_expected_identity_to_browser(tmp_path, monkeypatch, u
         identity = [value for key, expected in BUILD.items() for value in (f"--{key}", expected)]
     monkeypatch.setattr(sys, "argv", ["smoke.py", URL, "--browser", "chromium", *identity])
 
-    def verify(url, browsers, expected):
+    def verify(url, browsers, expected, *, strict):
         assert (url, browsers, expected) == (URL, ["chromium"], BUILD)
+        assert strict is False
         return 0
 
     monkeypatch.setattr(smoke, "smoke_url", verify)
     assert main() == 0
+
+
+@pytest.mark.parametrize(("options", "browsers", "live"), [
+    ([], list(smoke.BROWSER_ARGS), True),
+    ([], list(smoke.BROWSER_ARGS), False),
+    (["--browser", "webkit", "--strict"], ["webkit"], True),
+])
+def test_cli_enables_strict_for_all_browsers_or_on_request(tmp_path, monkeypatch, options, browsers, live):
+    archive = tmp_path / "release.zip"
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr("version.json", json.dumps(BUILD))
+    monkeypatch.setattr(sys, "argv", ["smoke.py", *([URL] if live else []), "--zip", str(archive), *options])
+    monkeypatch.setattr(smoke, "serve_build", lambda _: nullcontext(URL))
+
+    def verify(url, selected, expected, *, strict):
+        assert (url, selected, expected, strict) == (URL, browsers, BUILD, True)
+        return 1
+
+    monkeypatch.setattr(smoke, "smoke_url", verify)
+    assert main() == 1
 
 
 def test_live_smoke_rejects_an_incomplete_identity(monkeypatch, capsys):
@@ -89,12 +110,14 @@ def test_navigation_reports_expected_and_actual_identities_on_mismatch(key, stal
     assert f'"{key}": "{stale}"' in str(caught.value)
 
 
-@pytest.mark.parametrize(("outcomes", "status"), [
-    ([Rendering.NO_WEBGL2, Rendering.NO_WEBGL2], 1),
-    ([Rendering.NO_WEBGL2, Rendering.FRAME], 0),
-    ([SmokeFailure("HTTP 404"), Rendering.FRAME], 1),
+@pytest.mark.parametrize(("outcomes", "strict", "status"), [
+    ([Rendering.NO_WEBGL2] * 3, False, 1),
+    ([Rendering.FRAME, Rendering.NO_WEBGL2, Rendering.NO_WEBGL2], False, 0),
+    ([Rendering.FRAME, Rendering.NO_WEBGL2, Rendering.NO_WEBGL2], True, 1),
+    ([Rendering.FRAME] * 3, True, 0),
+    ([SmokeFailure("HTTP 404"), Rendering.FRAME, Rendering.FRAME], False, 1),
 ])
-def test_smoke_requires_at_least_one_frame_and_all_other_browsers_must_pass(monkeypatch, capsys, outcomes, status):
+def test_smoke_exit_status(monkeypatch, capsys, outcomes, strict, status):
     monkeypatch.setattr(smoke, "sync_playwright", nullcontext)
     reports = iter(outcomes)
 
@@ -105,8 +128,9 @@ def test_smoke_requires_at_least_one_frame_and_all_other_browsers_must_pass(monk
         return PageReport(BUILD, URL + "version.json?t=42", result)
 
     monkeypatch.setattr(smoke, "smoke_browser", check_browser)
-    assert smoke.smoke_url(URL, ["chromium", "firefox"], BUILD) == status
+    assert smoke.smoke_url(URL, list(smoke.BROWSER_ARGS), BUILD, strict=strict) == status
     output = capsys.readouterr()
     assert ("SKIP" in output.out) == (Rendering.NO_WEBGL2 in outcomes)
     assert ("canvas отрисован" in output.out) == (Rendering.FRAME in outcomes)
     assert ("Ни один браузер не отрисовал кадр" in output.err) == (Rendering.FRAME not in outcomes)
+    assert ("В строгом режиме" in output.err) == (strict and status == 1)

@@ -26,7 +26,8 @@ STARTUP_WARNING = 3 * 1024**2
 STARTUP_LIMIT = 10 * 1024**2
 PYODIDE_DIRECTORY = re.compile(r"py/[0-9]+\.[0-9]+\.[0-9]+")
 BOOTSTRAP_FILES = {"index.html", "version.json"}
-ROOT_FILES = BOOTSTRAP_FILES | {"license.html"}
+ROOT_FILES = BOOTSTRAP_FILES | {"license.html", "credits.html"}
+MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s()]+)\)")
 VITE_MANIFEST = ".vite/manifest.json"
 NAME = re.compile(r"[a-z0-9_-][a-z0-9._-]*")
 HASHED_NAME = re.compile(r".+[-.][a-f0-9]{8,}(?:\.[a-z0-9]+)+")
@@ -313,6 +314,19 @@ def json_bytes(data: object) -> bytes:
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def credits_html(markdown: str) -> str:
+    parts = ['<!doctype html><html lang="ru"><meta charset="utf-8"><title>Атрибуция</title>',
+             '<pre style="white-space: pre-wrap">']
+    offset = 0
+    for match in MARKDOWN_LINK.finditer(markdown):
+        label, url = match.groups()
+        parts.append(escape(markdown[offset:match.start()]))
+        parts.append(f'<a href="{escape(url)}">{escape(label)}</a>')
+        offset = match.end()
+    parts.extend((escape(markdown[offset:]), "</pre></html>\n"))
+    return "".join(parts)
+
+
 def write_artifacts(staging: Path, dist: Path, name: str, plan: ArchivePlan, build_date: datetime) -> list[Path]:
     archive = staging / f"{name}.zip"
     timestamp = build_date.astimezone(HOST_ZIP_TIMEZONE).timetuple()[:6]
@@ -350,6 +364,8 @@ def package_build(project: Path, commit: str, build_date: datetime) -> tuple[Pat
     graph = vite_graph(manifest, files)
     bootstrap = (project / "bootstrap" / "index.html").read_bytes()
     license_text = escape((project / "LICENSE").read_text(encoding="utf-8"))
+    # The attribution also applies when packaging a copy of the game's build.
+    credits = credits_html((PROJECT / "CREDITS.md").read_text(encoding="utf-8"))
 
     release = project / "release"
     with TemporaryDirectory(prefix=".package-", dir=project) as temporary:
@@ -369,6 +385,7 @@ def package_build(project: Path, commit: str, build_date: datetime) -> tuple[Pat
             f'<!doctype html><meta charset="utf-8"><title>MIT License</title><pre>{license_text}</pre>\n',
             encoding="utf-8",
         )
+        (staged_dist / "credits.html").write_text(credits, encoding="utf-8")
         normalized = normalize_manifest(manifest, paths)
         (staged_dist / ".vite").mkdir()
         (staged_dist / VITE_MANIFEST).write_bytes(normalized)

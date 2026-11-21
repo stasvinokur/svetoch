@@ -1,3 +1,5 @@
+import { inflateZlib } from "./inflate";
+
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const IHDR = 0x49484452;
 const IDAT = 0x49444154;
@@ -16,7 +18,11 @@ function paeth(left: number, up: number, diagonal: number): number {
 }
 
 async function inflate(chunks: Uint8Array<ArrayBuffer>[], length: number): Promise<Uint8Array> {
-  const stream = new Blob(chunks).stream().pipeThrough(new DecompressionStream("deflate"));
+  const dataBlob = new Blob(chunks);
+  if (typeof DecompressionStream !== "function") {
+    return inflateZlib(new Uint8Array(await dataBlob.arrayBuffer()), length);
+  }
+  const stream = dataBlob.stream().pipeThrough(new DecompressionStream("deflate"));
   const reader = stream.getReader();
   const data = new Uint8Array(length);
   let offset = 0;
