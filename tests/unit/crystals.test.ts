@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Crystals, CRYSTAL_VOICES, selectCrystalVoices } from "@domain/game/crystals";
+import { Crystals, CRYSTAL_VOICES, crystalStrikeCharge, selectCrystalVoices } from "@domain/game/crystals";
 import { FIXED_STEP_SECONDS as dt } from "@domain/engine/sim/fixed-step";
 
 function setup() {
@@ -34,24 +34,69 @@ test("a recorded light sequence charges in 0.45 s and holds before releasing", (
   expect(crystals.activeCount).toBe(0);
 });
 
-test("E pulses the nearest crystal in range and adds a flash even at full charge", () => {
+test.each([[0, 0.85], [0.4, 0.85], [0.95, 0.95], [1, 1]])(
+  "E raises charge from %f to %f",
+  (charge, expected) => expect(crystalStrikeCharge(charge)).toBe(expected),
+);
+
+test("E measures the distance to the closest point of the hitbox", () => {
+  const { crystals } = setup();
+  const player = { x: 4, y: 35, halfWidth: 3, height: 14 };
+  expect(crystals.interact(player)).toBe(-1);
+  expect(crystals.interact({ ...player, x: 5 })).toBe(0);
+  expect(crystals.interact({ ...player, x: 24, y: 12 })).toBe(0);
+  expect(crystals.interact({ ...player, x: 9, y: 15 })).toBe(-1);
+
+  const [first] = crystals.entities;
+  const cluster = new Crystals([{ ...first, x: 30 }, first, { ...first }]);
+  expect(cluster.interact(player)).toBe(-1);
+  expect(cluster.interact({ ...player, x: 15 })).toBe(1);
+  expect(cluster.charge[0]).toBe(0);
+  expect(cluster.charge[2]).toBe(0);
+});
+
+const nearbyPlayer = { x: 21, y: 35, halfWidth: 3, height: 14 };
+
+test("E sustains a dark crystal at 85% for 1.6 s, then releases it at the normal rate", () => {
   const { crystals, play } = setup();
-  expect(crystals.interact(6, 28)).toBe(-1);
-  expect(crystals.interact(8, 28)).toBe(0);
+  expect(crystals.interact(nearbyPlayer)).toBe(0);
+  expect(crystals.charge[0]).toBeCloseTo(0.85);
   play([[1, 0]]);
   expect(crystals.strength[0]).toBe(1);
-  expect(crystals.charge[0]).toBe(0);
-  play([[9, 0]]);
-  expect(crystals.strength[0]).toBeGreaterThan(0.2);
-  expect(crystals.strength[0]).toBeLessThan(0.3);
-  play([[12, 0]]);
-  expect(crystals.strength[0]).toBeCloseTo(0);
-  play([[30, 1]]);
-  crystals.interact(24, 28);
-  play([[1, 1]]);
-  expect(crystals.strength[0]).toBe(1.5);
-  crystals.reset();
+  play([[95, 0]]);
+  expect(crystals.strength[0]).toBeCloseTo(0.85);
+  play([[60, 0]]);
+  expect(crystals.strength[0]).toBeCloseTo(0.85 - 1 / 2.8);
+  play([[84, 0]]);
   expect(crystals.strength[0]).toBe(0);
+  expect(crystals.activeCount).toBe(0);
+});
+
+test("another strike refreshes the glow and reset removes it", () => {
+  const { crystals, play } = setup();
+  crystals.interact(nearbyPlayer);
+  play([[90, 0]]);
+  crystals.interact(nearbyPlayer);
+  play([[90, 0]]);
+  expect(crystals.strength[0]).toBeCloseTo(0.85);
+  play([[30, 0]]);
+  expect(crystals.strength[0]).toBeLessThan(0.8);
+  crystals.reset();
+  play([[1, 0]]);
+  expect(crystals.strength[0]).toBe(0);
+  expect(crystals.charge[0]).toBe(0);
+});
+
+test("striking a crystal in full light preserves its charge and longer hold", () => {
+  const { crystals, play } = setup();
+  play([[30, 1]]);
+  expect(crystals.charge[0]).toBe(1);
+  crystals.interact(nearbyPlayer);
+  play([[1, 0]]);
+  expect(crystals.strength[0]).toBe(1);
+  play([[119, 0]]);
+  expect(crystals.charge[0]).toBe(1);
+  expect(crystals.strength[0]).toBe(1);
 });
 
 test("singing selects the three loudest nearby crystals in stable order and drops silent voices", () => {

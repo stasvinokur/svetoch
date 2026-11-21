@@ -67,6 +67,30 @@ test("ghost input walks the baked grotto, including the crystal steps, in 45–7
   expect(scene.time).toBeLessThanOrEqual(75);
 });
 
+test("E reaches the first grotto crystal from across the floor under its hint", async () => {
+  const input = new GhostInput();
+  const zone = await loadBaked();
+  const scene = new ZoneScene(zone, config, input, 0);
+  const hint = zone.definition.hints.find(({ kind }) => kind === "crystal");
+  if (!hint) throw new Error("The grotto has no crystal hint");
+  const right = hint.x + hint.width;
+  const y = hint.y + hint.height;
+
+  for (let x = hint.x; x <= right; x += 0.5) {
+    scene.restart();
+    scene.player.reset({ x, y });
+    scene.simulate(dt);
+    expect(scene.player.grounded, `floor at x=${x}`).toBe(true);
+    expect(scene.progress.respawns, `spawn at x=${x}`).toBe(0);
+    expect(scene.hints.active, `hint at x=${x}`).toBe(x < right ? "crystal" : null);
+
+    input.pressed = InputAction.interact;
+    scene.simulate(dt);
+    expect(scene.crystals.charge[0], `strike from x=${x}`).toBeCloseTo(0.85);
+    expect(scene.hints.active).toBeNull();
+  }
+});
+
 test("the grotto tour charges visible crystals from sampled light and finishes at the exit", async () => {
   const scene = new ZoneScene(await loadBaked(), config, null, 20261121, 8);
   const probe = new RecordedLight();

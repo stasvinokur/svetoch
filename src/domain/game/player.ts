@@ -109,9 +109,10 @@ export class Player {
       } else if (this.grounded && this.stepUp(next)) {
         this.x = next;
       } else {
-        // The leading edge is at an integer pixel boundary when it touches the wall.
-        this.x = dx > 0 ? Math.floor(next + this.halfWidth) - this.halfWidth
-          : Math.ceil(next - this.halfWidth) + this.halfWidth;
+        // Substeps cover at most one pixel, so the current leading edge bounds the contact.
+        const contact = dx > 0 ? Math.ceil(this.x + this.halfWidth) - this.halfWidth
+          : Math.floor(this.x - this.halfWidth) + this.halfWidth;
+        if (!this.blocked(contact, this.y)) this.x = contact;
         return;
       }
     }
@@ -135,7 +136,8 @@ export class Player {
     for (let i = 0; i < steps; i++) {
       const next = this.y + dy;
       if (this.blocked(this.x, next)) {
-        this.y = dy > 0 ? Math.floor(next) : Math.ceil(next - this.height) + this.height;
+        const contact = dy > 0 ? Math.ceil(this.y) : Math.floor(this.y - this.height) + this.height;
+        if (!this.blocked(this.x, contact)) this.y = contact;
         this.grounded = dy > 0;
         this.velocityY = 0;
         return;

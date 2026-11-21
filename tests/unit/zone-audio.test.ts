@@ -119,7 +119,7 @@ test("plans cues from actual scene steps and keeps fire proportional to distance
   expect(sound.firstFlare).toBe(0);
 });
 
-test("E emits the nearby crystal's tone and a pulse, while singing follows sampled charge", () => {
+test("E plays the nearby crystal's note and singing follows charge from strikes and light", () => {
   const { world, terrain, water } = terrainFixture();
   world.pixels.fill(1, world.width * 80);
   const color = { r: 1, g: 0, b: 1 };
@@ -134,12 +134,16 @@ test("E emits the nearby crystal's tone and a pulse, while singing follows sampl
     config, input, 2);
   scene.audio = new ZoneAudio(sound, light, definition.id, 13);
   scene.probe = light;
+  scene.simulate(dt);
+  expect(sound.crystalVoice).toBe(-1);
+
   input.pressed = InputAction.interact;
   scene.simulate(dt);
   expect(sound.events).toEqual([{ kind: AudioCue.crystal, note: 1, pan: -0.921875 }]);
   expect(scene.crystals.strength[1]).toBe(1);
-  expect(scene.crystals.charge[1]).toBe(0);
-  expect(sound.crystalVoice).toBe(-1);
+  expect(scene.crystals.charge[1]).toBeCloseTo(0.85);
+  expect(sound.crystalVoice).toBe(1);
+  expect(sound.crystalLevel).toBeCloseTo(0.85 * (1 - 5 / 150));
 
   light.crystalLights = Float32Array.of(0, 1);
   for (let tick = 0; tick < 30; tick++) scene.simulate(dt);

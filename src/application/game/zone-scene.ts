@@ -170,7 +170,7 @@ export class ZoneScene {
     else this.followPlayer();
     if (this.progress.finished) events |= HintEvent.action;
     else if (interact) {
-      const crystal = this.crystals.interact(this.player.x, this.player.y - this.player.height / 2);
+      const crystal = this.crystals.interact(this.player);
       if (crystal >= 0) {
         events |= HintEvent.crystal;
         this.lightRevision++;

@@ -1,4 +1,5 @@
 import type { LinearColor } from "@domain/engine/lighting/color";
+import type { Player } from "./player";
 import { BLOCK_SIZE, type ZonePoint } from "./zone";
 
 export const MAX_CRYSTALS = 32;
@@ -9,10 +10,12 @@ export const CRYSTAL_POWER = 4.5;
 const ATTACK = 0.45;
 const HOLD = 3.6;
 const RELEASE = 2.8;
+const STRIKE_CHARGE = 0.85;
+const STRIKE_HOLD = 1.6;
 const PULSE = 0.32;
 const DARK = 0.07;
 const FULL_LIGHT = 0.65;
-const INTERACT_RANGE = 2 * BLOCK_SIZE;
+const INTERACT_RANGE_SQUARED = (2 * BLOCK_SIZE) ** 2;
 
 export interface Crystal extends ZonePoint {
   readonly color: LinearColor;
@@ -33,6 +36,10 @@ export function crystalCharge(charge: number, brightness: number, hold: number, 
 export function crystalHold(hold: number, brightness: number, charge: number, dt: number): number {
   const target = excitation(brightness);
   return target > 0 && target >= charge - 1e-6 ? HOLD : Math.max(0, hold - dt);
+}
+
+export function crystalStrikeCharge(charge: number): number {
+  return Math.max(charge, STRIKE_CHARGE);
 }
 
 export function crystalPulse(age: number): number {
@@ -68,7 +75,7 @@ export class Crystals {
   readonly charge: Float32Array;
   readonly strength: Float32Array;
   private readonly hold: Float32Array;
-  private readonly pulseAge: Float32Array;
+  private readonly pulseAge: Float64Array;
   activeCount = 0;
 
   constructor(readonly entities: readonly Crystal[]) {
@@ -77,7 +84,7 @@ export class Crystals {
     this.charge = new Float32Array(entities.length);
     this.strength = new Float32Array(entities.length);
     this.hold = new Float32Array(entities.length);
-    this.pulseAge = new Float32Array(entities.length).fill(PULSE);
+    this.pulseAge = new Float64Array(entities.length).fill(PULSE);
   }
 
   reset(): void {
@@ -88,17 +95,24 @@ export class Crystals {
     this.activeCount = 0;
   }
 
-  interact(x: number, y: number): number {
+  interact(player: Pick<Player, "x" | "y" | "halfWidth" | "height">): number {
+    const top = player.y - player.height;
     let nearest = -1;
-    let distance = INTERACT_RANGE;
+    let distanceSquared = INTERACT_RANGE_SQUARED;
     for (let i = 0; i < this.entities.length; i++) {
-      const d = Math.hypot(this.x[i] - x, this.y[i] - y);
-      if (d <= INTERACT_RANGE && (nearest < 0 || d < distance)) {
+      const dx = Math.max(0, Math.abs(this.x[i] - player.x) - player.halfWidth);
+      const dy = Math.max(0, top - this.y[i], this.y[i] - player.y);
+      const d = dx * dx + dy * dy;
+      if (d <= INTERACT_RANGE_SQUARED && (nearest < 0 || d < distanceSquared)) {
         nearest = i;
-        distance = d;
+        distanceSquared = d;
       }
     }
-    if (nearest >= 0) this.pulseAge[nearest] = 0;
+    if (nearest >= 0) {
+      this.charge[nearest] = crystalStrikeCharge(this.charge[nearest]);
+      this.hold[nearest] = Math.max(this.hold[nearest], STRIKE_HOLD);
+      this.pulseAge[nearest] = 0;
+    }
     return nearest;
   }
 
@@ -107,7 +121,8 @@ export class Crystals {
     for (let i = 0; i < this.entities.length; i++) {
       this.charge[i] = crystalCharge(this.charge[i], incident[i], this.hold[i], dt);
       this.hold[i] = crystalHold(this.hold[i], incident[i], this.charge[i], dt);
-      this.strength[i] = this.charge[i] + (1 - 0.5 * this.charge[i]) * crystalPulse(this.pulseAge[i]);
+      const charge = this.charge[i];
+      this.strength[i] = charge + (1 - charge) * crystalPulse(this.pulseAge[i]);
       this.pulseAge[i] = Math.min(PULSE, this.pulseAge[i] + dt);
       this.activeCount += Number(this.strength[i] > 0.01);
     }

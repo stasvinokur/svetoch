@@ -46,6 +46,7 @@ export class Flares {
   clear(): void {
     this.serial.fill(0);
     this.power.fill(0);
+    this.eviction.fill(0);
     this.pendingHead = this.pendingCount = this.sequence = this.count = 0;
   }
 
@@ -55,6 +56,7 @@ export class Flares {
     for (let i = 0; i < FLARE_LIMIT; i++) {
       if (this.serial[i] === 0) {
         this.ignite(i, x, y, dx * SPEED / length, dy * SPEED / length, color);
+        if (this.pendingCount > 0) this.updateEvictions();
         return true;
       }
     }
@@ -65,7 +67,7 @@ export class Flares {
     this.pendingVy[index] = dy * SPEED / length;
     this.pendingColor[index] = color;
     this.pendingCount = Math.min(FLARE_LIMIT, this.pendingCount + 1);
-    this.evictOldest();
+    this.updateEvictions();
     return true;
   }
 
@@ -109,18 +111,31 @@ export class Flares {
       this.pendingColor[target] = this.pendingColor[index];
     }
     this.pendingCount = kept;
+    this.updateEvictions();
   }
 
-  private evictOldest(): void {
-    let oldest = -1;
-    let fading = 0;
-    for (let i = 0; i < FLARE_LIMIT; i++) {
-      if (this.eviction[i] > 0) fading++;
-      else if (oldest === -1 || this.serial[i] < this.serial[oldest]) oldest = i;
+  private updateEvictions(): void {
+    const needed = this.pendingCount - (FLARE_LIMIT - this.count);
+    if (needed <= 0) {
+      this.eviction.fill(0);
+      return;
     }
-    if (fading >= this.pendingCount || oldest < 0) return;
-    this.eviction[oldest] = FLARE_EVICTION_SECONDS;
-    this.evictionPower[oldest] = this.power[oldest];
+
+    // Keep the timers on the oldest flares, accounting for slots already free.
+    for (let i = 0; i < FLARE_LIMIT; i++) {
+      const serial = this.serial[i];
+      if (serial === 0) continue;
+      let older = 0;
+      for (let j = 0; j < FLARE_LIMIT; j++) {
+        if (this.serial[j] > 0 && this.serial[j] < serial) older++;
+      }
+      if (older >= needed) {
+        this.eviction[i] = 0;
+      } else if (this.eviction[i] === 0) {
+        this.eviction[i] = FLARE_EVICTION_SECONDS;
+        this.evictionPower[i] = this.power[i];
+      }
+    }
   }
 
   step(dt: number): void {
@@ -140,6 +155,7 @@ export class Flares {
         this.move(i, dt);
       }
     }
+    const pending = this.pendingCount;
     for (let i = 0; i < FLARE_LIMIT && this.pendingCount > 0; i++) {
       if (this.serial[i] !== 0) continue;
       const p = this.pendingHead;
@@ -147,7 +163,7 @@ export class Flares {
       this.pendingHead = (p + 1) % FLARE_LIMIT;
       this.pendingCount--;
     }
-    if (this.pendingCount > 0) this.evictOldest();
+    if (this.pendingCount < pending) this.updateEvictions();
   }
 
   private blocked(x: number, y: number): boolean {

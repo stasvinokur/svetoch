@@ -8,6 +8,57 @@ function advance(player: Player, ticks: number, dir = 0, held = false): void {
   for (let i = 0; i < ticks; i++) player.step(dt, dir, held, false);
 }
 
+// With these parameters each tick moves 1 px horizontally and adds 4 px/s of vertical speed.
+const integerStepConfig = { ...config, run_speed: 7.5, jump_height: 7.5, jump_length: 7.5 };
+
+test.each([
+  { surface: "floor", stoneY: 80, stoneHeight: 40, startY: 79, velocityY: 116, contactY: 80, grounded: true },
+  { surface: "ceiling", stoneY: 48, stoneHeight: 8, startY: 71, velocityY: -124, contactY: 70, grounded: false },
+])("a two-pixel vertical step stops at the $surface without overlap", (contact) => {
+  const { world, terrain, water } = terrainFixture();
+  world.fillRect(0, contact.stoneY, 240, contact.stoneHeight, 1);
+  const player = new Player(integerStepConfig, { x: 20, y: contact.startY }, terrain, water);
+  player.velocityY = contact.velocityY;
+
+  player.step(dt, 0, true, false);
+
+  expect(player.y).toBe(contact.contactY);
+  expect(player.velocityY).toBe(0);
+  expect(player.grounded).toBe(contact.grounded);
+  expect(new ZoneProgress(zoneFixture()).update(player, false)).toBe(false);
+});
+
+test.each([
+  { side: "left", wallX: 39, direction: -1 },
+  { side: "right", wallX: 53, direction: 1 },
+])("a one-pixel horizontal step stops at the $side wall without overlap", ({ wallX, direction }) => {
+  const { world, terrain, water } = terrainFixture();
+  world.fillRect(0, 80, 240, 40, 1);
+  world.fillRect(wallX, 48, 8, 32, 1);
+  const player = new Player(integerStepConfig, { x: 50, y: 80 }, terrain, water);
+
+  player.step(dt, direction, false, false);
+
+  expect(player.x).toBe(50);
+  expect(player.y).toBe(80);
+  expect(player.grounded).toBe(true);
+  expect(new ZoneProgress(zoneFixture()).update(player, false)).toBe(false);
+});
+
+test.each([1, 2])("a one-pixel horizontal step climbs a %i px rise without overlap", (rise) => {
+  const { world, terrain, water } = terrainFixture();
+  world.fillRect(0, 80, 240, 40, 1);
+  world.fillRect(53, 80 - rise, 8, rise, 1);
+  const player = new Player(integerStepConfig, { x: 50, y: 80 }, terrain, water);
+
+  player.step(dt, 1, false, false);
+
+  expect(player.x).toBe(51);
+  expect(player.y).toBe(80 - rise);
+  expect(player.grounded).toBe(true);
+  expect(new ZoneProgress(zoneFixture()).update(player, false)).toBe(false);
+});
+
 test("the full jump matches the height and range used by the baker", () => {
   const { world, terrain, water } = terrainFixture();
   world.fillRect(0, 80, 240, 40, 1);

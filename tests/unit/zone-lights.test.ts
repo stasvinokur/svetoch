@@ -43,6 +43,44 @@ test("a ninth flare waits for the oldest to fade and the count stays at eight", 
   expect(flares.color[0]).toBe(2);
 });
 
+test("clearing a queued scripted throw keeps all eight player flares alive", () => {
+  const { terrain, world } = terrainFixture();
+  world.fillRect(0, 83, 240, 37, 1);
+  const flares = new Flares(terrain);
+  for (let i = 0; i < FLARE_LIMIT; i++) flares.throwFrom(60 + i * 4, 50, 0, -1, 0);
+
+  flares.throwFrom(140, 50, 0, -1, FLARE_COLORS[3]);
+  flares.clearScripted();
+  for (let i = 0; i < 60; i++) flares.step(dt);
+
+  expect(flares.count).toBe(FLARE_LIMIT);
+  expect([...flares.power]).toEqual(Array(FLARE_LIMIT).fill(1));
+  expect([...flares.color]).toEqual(Array(FLARE_LIMIT).fill(0));
+});
+
+test("a cleared scripted flare frees a slot for queued player throws in order", () => {
+  const { terrain, world } = terrainFixture();
+  world.fillRect(0, 83, 240, 37, 1);
+  const flares = new Flares(terrain);
+  for (let i = 0; i < FLARE_LIMIT - 1; i++) flares.throwFrom(60 + i * 4, 50, 0, -1, 0);
+  flares.throwFrom(120, 50, 0, -1, FLARE_COLORS[3]);
+  flares.throwFrom(130, 50, 0, -1, FLARE_COLORS[3]);
+  flares.throwFrom(140, 50, 0, -1, 2);
+  flares.throwFrom(150, 50, 0, -1, 3);
+  flares.step(dt);
+
+  flares.clearScripted();
+  flares.step(dt);
+  expect(flares.color[FLARE_LIMIT - 1]).toBe(2);
+  expect(flares.power[0]).toBeLessThan(1 - dt / FLARE_EVICTION_SECONDS);
+  expect(flares.power[1]).toBe(1);
+  for (let i = 0; i < 60; i++) flares.step(dt);
+
+  expect(flares.count).toBe(FLARE_LIMIT);
+  expect(flares.color[0]).toBe(3);
+  expect([...flares.color.slice(1, -1)]).toEqual(Array(FLARE_LIMIT - 2).fill(0));
+});
+
 test("fireflies wander deterministically within bounds and guide a nearby player", () => {
   const { terrain } = terrainFixture();
   const origin = { x: 90, y: 60, count: 54, radius: 17, towardsExit: true };

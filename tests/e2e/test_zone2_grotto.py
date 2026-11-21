@@ -55,6 +55,34 @@ def test_crystal_lights_the_back_wall_after_the_flare_expires(demo_url, gi_page)
     assert errors == []
 
 
+def test_e_strike_brightens_the_first_crystal(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?zone=zone2&q=potato&fmt=8&skipintro=1")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    canvas = page.locator("canvas")
+    canvas.focus()
+    page.keyboard.down("d")
+    try:
+        page.wait_for_function("window.__SVETOCH_ZONE__.playerX >= 201", timeout=35_000)
+    finally:
+        page.keyboard.up("d")
+
+    player_x, camera_x, camera_y = page.evaluate(
+        "(() => { const z = window.__SVETOCH_ZONE__; return [z.playerX, z.cameraX, z.cameraY]; })()"
+    )
+    assert abs(player_x - 204) < 9
+    page.mouse.move(*canvas_point(page, 204 - camera_x, 348 - camera_y))
+    region = (int(198 - camera_x), int(340 - camera_y), 13, 12)
+    before = luminance(page, *region)
+
+    page.keyboard.press("KeyE")
+    struck_at = page.evaluate("window.__SVETOCH_ZONE__.elapsed")
+    page.wait_for_function("(time) => window.__SVETOCH_ZONE__.elapsed >= time + 0.5",
+                           arg=struck_at, timeout=25_000)
+    assert luminance(page, *region) > before + 2
+    assert errors == []
+
+
 def test_grotto_auto_benchmark_publishes_the_completed_tour(demo_url, gi_page):
     page, errors = gi_page
     page.goto(f"{demo_url}?bench=auto&zone=zone2&seconds=8&skipintro=1")
