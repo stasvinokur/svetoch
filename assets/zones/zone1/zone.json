@@ -1,0 +1,125 @@
+{
+  "checkpoints": [
+    {
+      "x": 76.0,
+      "y": 352
+    },
+    {
+      "x": 316.0,
+      "y": 352
+    },
+    {
+      "x": 956.0,
+      "y": 352
+    },
+    {
+      "x": 1284.0,
+      "y": 352
+    },
+    {
+      "x": 1900.0,
+      "y": 352
+    },
+    {
+      "x": 2756.0,
+      "y": 352
+    }
+  ],
+  "exit": {
+    "x": 3148.0,
+    "y": 312
+  },
+  "fireflies": [
+    {
+      "count": 18,
+      "radius": 18.0,
+      "towards_exit": true,
+      "x": 2140.0,
+      "y": 332.0
+    }
+  ],
+  "height": 416,
+  "hints": [
+    {
+      "height": 40,
+      "kind": "throw",
+      "width": 152,
+      "x": 40,
+      "y": 312
+    },
+    {
+      "height": 40,
+      "kind": "color",
+      "width": 168,
+      "x": 1328,
+      "y": 320
+    },
+    {
+      "height": 32,
+      "kind": "jump",
+      "width": 88,
+      "x": 2712,
+      "y": 320
+    },
+    {
+      "height": 40,
+      "kind": "action",
+      "width": 64,
+      "x": 3112,
+      "y": 272
+    }
+  ],
+  "id": "zone1",
+  "lights": [
+    {
+      "color": "#ffc483",
+      "flicker": {
+        "amount": 0.18,
+        "hz": 4
+      },
+      "power": 0.8,
+      "radius": 4.0,
+      "x": 108.0,
+      "y": 340.0
+    },
+    {
+      "color": "#ffb16e",
+      "flicker": {
+        "amount": 0.08,
+        "hz": 1.5
+      },
+      "power": 2.6,
+      "radius": 6.0,
+      "x": 1148.0,
+      "y": 252.0
+    },
+    {
+      "color": "#b9d2ff",
+      "flicker": {
+        "amount": 0,
+        "hz": 0
+      },
+      "power": 1.8,
+      "radius": 10.0,
+      "x": 3156.0,
+      "y": 292.0
+    }
+  ],
+  "materials": "../../../content/materials.json",
+  "pools": [
+    {
+      "height": 16,
+      "material": 4,
+      "width": 416,
+      "x": 1384,
+      "y": 352
+    }
+  ],
+  "spawn": {
+    "x": 60.0,
+    "y": 352
+  },
+  "title": "I. Пещера",
+  "version": 1,
+  "width": 3200
+}

@@ -1,0 +1,68 @@
+[
+  {
+    "id": 0,
+    "name": "air",
+    "layout_color": "#101522",
+    "albedo": "#000000",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": false,
+    "solid": false,
+    "bounce": 0,
+    "edge_noise": {"strength": 0, "scale": 1}
+  },
+  {
+    "id": 1,
+    "name": "stone",
+    "layout_color": "#596078",
+    "albedo": "#81829b",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": true,
+    "solid": true,
+    "bounce": 0.52,
+    "edge_noise": {"strength": 0.7, "scale": 2}
+  },
+  {
+    "id": 2,
+    "name": "moss",
+    "layout_color": "#719447",
+    "albedo": "#a7c75d",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": true,
+    "solid": true,
+    "bounce": 0.65,
+    "edge_noise": {"strength": 1, "scale": 3}
+  },
+  {
+    "id": 3,
+    "name": "crystal",
+    "layout_color": "#af7fe1",
+    "albedo": "#cba8f0",
+    "emissive": {"color": "#b37cff", "strength": 0.35},
+    "occluder": true,
+    "solid": true,
+    "bounce": 0.66,
+    "edge_noise": {"strength": 0.45, "scale": 2}
+  },
+  {
+    "id": 4,
+    "name": "glowing_liquid",
+    "layout_color": "#44e0e5",
+    "albedo": "#60b8bd",
+    "emissive": {"color": "#38e4f4", "strength": 1.15},
+    "occluder": true,
+    "solid": false,
+    "bounce": 0.48,
+    "edge_noise": {"strength": 0.55, "scale": 3}
+  },
+  {
+    "id": 5,
+    "name": "lava",
+    "layout_color": "#ff642c",
+    "albedo": "#db522b",
+    "emissive": {"color": "#ff6633", "strength": 2.4},
+    "occluder": true,
+    "solid": false,
+    "bounce": 0.4,
+    "edge_noise": {"strength": 0.6, "scale": 3}
+  }
+]

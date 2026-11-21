@@ -1,0 +1,6 @@
+{
+  "run_speed": 5.5,
+  "jump_height": 3.25,
+  "jump_length": 8,
+  "hitbox": {"width": 0.75, "height": 1.75}
+}

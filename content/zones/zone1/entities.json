@@ -1,0 +1,30 @@
+{
+  "title": "I. Пещера",
+  "spawn": {"x": 7.5, "y": 44},
+  "checkpoints": [
+    {"x": 9.5, "y": 44},
+    {"x": 39.5, "y": 44},
+    {"x": 119.5, "y": 44},
+    {"x": 160.5, "y": 44},
+    {"x": 237.5, "y": 44},
+    {"x": 344.5, "y": 44}
+  ],
+  "exit": {"x": 393.5, "y": 39},
+  "lights": [
+    {"x": 13.5, "y": 42.5, "color": "#ffc483", "radius": 0.5, "power": 0.8, "flicker": {"amount": 0.18, "hz": 4}},
+    {"x": 143.5, "y": 31.5, "color": "#ffb16e", "radius": 0.75, "power": 2.6, "flicker": {"amount": 0.08, "hz": 1.5}},
+    {"x": 394.5, "y": 36.5, "color": "#b9d2ff", "radius": 1.25, "power": 1.8, "flicker": {"amount": 0, "hz": 0}}
+  ],
+  "pools": [
+    {"x": 173, "y": 44, "width": 52, "height": 2, "material": 4}
+  ],
+  "fireflies": [
+    {"x": 267.5, "y": 41.5, "count": 18, "radius": 2.25, "towards_exit": true}
+  ],
+  "hints": [
+    {"x": 5, "y": 39, "width": 19, "height": 5, "kind": "throw"},
+    {"x": 166, "y": 40, "width": 21, "height": 5, "kind": "color"},
+    {"x": 339, "y": 40, "width": 11, "height": 4, "kind": "jump"},
+    {"x": 389, "y": 34, "width": 8, "height": 5, "kind": "action"}
+  ]
+}
