@@ -1,0 +1,1490 @@
+<!doctype html>
+<!-- Radiance Cascades: A. Sannikov. Shader ideas inspired by https://jason.today/rc (MIT). -->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <link rel="icon" href="data:,">
+  <title>Светоч · Radiance Cascades</title>
+  <style>
+    :root { color-scheme: dark; background: #10151b; color: #ecf2f3; font: 14px system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; }
+    canvas { display: block; width: min(100vw, calc(100vh * var(--aspect, 1.777778)));
+      width: min(100vw, calc(100dvh * var(--aspect, 1.777778))); height: auto; }
+    aside { position: fixed; top: 12px; left: 12px; width: min(360px, calc(100vw - 24px));
+      max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+      overflow: auto; box-sizing: border-box; padding: 12px 14px;
+      background: #121b24f2; border: 1px solid #445562; border-radius: 8px; }
+    summary { cursor: pointer; }
+    h1 { display: inline; margin: 0; font-size: 16px; }
+    p { margin: 8px 0; overflow-wrap: anywhere; }
+    .muted { color: #bdcbd2; }
+    #notes, #timer-warning { color: #ffd08f; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 3px 0 3px 8px; text-align: right; white-space: nowrap; }
+    th:first-child { text-align: left; padding-left: 0; }
+    thead, .total { border-top: 1px solid #445562; }
+    button, textarea { font: inherit; color: inherit; border: 1px solid #647986; border-radius: 4px; }
+    button { background: #263d4e; padding: 5px 9px; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; padding: 6px;
+      background: #101820; font: 12px ui-monospace, monospace; resize: vertical; }
+    [hidden] { display: none; }
+    #frame, #sync-metrics { white-space: pre-line; }
+  </style>
+</head>
+<body>
+  <canvas id="view" width="1920" height="1080" aria-label="Сцена Radiance Cascades"></canvas>
+  <aside aria-label="Замер производительности">
+    <details open>
+      <summary><h1>Светоч · RC-спайк</h1></summary>
+      <p id="renderer" class="muted" hidden></p>
+      <p id="settings" hidden></p>
+      <p id="notes" hidden></p>
+      <p id="status" role="status">Инициализация WebGL2…</p>
+      <noscript>Для запуска замера включите JavaScript.</noscript>
+      <p id="sync-metrics" hidden></p>
+      <p id="timer-warning" hidden></p>
+      <table id="metrics" hidden>
+        <thead><tr><th scope="col">Проход, мс</th><th scope="col">EMA</th><th scope="col">p50</th><th scope="col">p95</th></tr></thead>
+        <tbody id="passes"></tbody>
+      </table>
+      <p id="coverage" class="muted" hidden></p>
+      <p id="frame" hidden></p>
+      <button id="sync" disabled>Точный замер</button>
+      <button id="copy" disabled>Скопировать результат</button>
+      <span id="copy-status" class="muted" role="status"></span>
+      <textarea id="result" rows="3" readonly hidden aria-label="Строка результата"></textarea>
+    </details>
+  </aside>
+
+<script>
+"use strict";
+(() => {
+  const WIDTH = 768;
+  const HEIGHT = 480;
+  const DEFAULT_WIDTH = 1920;
+  const DEFAULT_HEIGHT = 1080;
+  const MAX_LIGHTS = 4096;
+  const WARMUP_MS = 3000;
+  const BENCH_MS = 10000;
+  const SYNC_WARMUP_MS = 1000;
+  const SYNC_REPEATS = 5;
+  const SYNC_TIME = 0;
+  const LIVE_WINDOW_MS = 5000;
+  const SAMPLE_CAPACITY = 8192;
+  const QUERY_FRAMES = 4;
+
+  const stages = [
+    "P1 · Сцена", "P3 · Семена", "P4 · JFA ×7", "P5 · SDF",
+    "P6 · Trace", "P7 · Merge", "P8 · Mean", "P9 · Свет", "P11 · Post",
+    "P3–P5 · JFA", "P7–P8 · Слияние", "P3–P8 · Radiance Cascades", "Весь GPU",
+  ];
+  const SCENE = 0, SEED = 1, JUMP = 2, DISTANCE = 3, TRACE = 4, MERGE = 5;
+  const MEAN = 6, LIGHTING = 7, POST = 8, JFA_TOTAL = 9, MERGE_TOTAL = 10;
+  const RC_TOTAL = 11, GPU_TOTAL = 12;
+  const syncGroups = [
+    { stage: JFA_TOTAL, label: "P3–P5 · JFA", report: "P3-P5" },
+    { stage: TRACE, label: "P6 · Trace", report: "P6" },
+    { stage: MERGE_TOTAL, label: "P7–P8 · Merge + Mean", report: "P7-P8" },
+    { stage: RC_TOTAL, label: "P3–P8 · Весь RC", report: "P3-P8" },
+    { stage: GPU_TOTAL, label: "Весь кадр", report: "frame" },
+  ];
+  const syncSamplers = ["uSource0", "uSource1", "uSource2", "uSource3", "uSource4", "uSource5"];
+
+  const byId = (id) => document.getElementById(id);
+  const canvas = byId("view");
+  const ui = {
+    renderer: byId("renderer"), settings: byId("settings"), notes: byId("notes"),
+    status: byId("status"), metrics: byId("metrics"), coverage: byId("coverage"),
+    sync: byId("sync"), syncMetrics: byId("sync-metrics"), timerWarning: byId("timer-warning"),
+    frame: byId("frame"), copy: byId("copy"), copyStatus: byId("copy-status"),
+    result: byId("result"),
+  };
+
+  function parseOptions(search) {
+    const params = new URLSearchParams(search);
+    const notes = [];
+    function read(key, fallback, convert) {
+      const raw = params.get(key);
+      if (raw === null) return fallback;
+      const value = convert(raw);
+      if (value !== null) return value;
+      notes.push(`?${key}: использовано значение по умолчанию.`);
+      return fallback;
+    }
+    const choice = (...values) => (raw) => values.includes(raw) ? raw : null;
+    const integer = (max) => (raw) => /^\d+$/.test(raw) && Number(raw) <= max ? Number(raw) : null;
+    return {
+      dz: Number(read("dz", "2", choice("1", "2", "4"))),
+      n: Number(read("n", "5", choice("4", "5", "6"))),
+      fmt: read("fmt", "auto", choice("16f", "8")),
+      amort: Number(read("amort", "0", choice("0", "1", "2"))),
+      jfa: read("jfa", "full", choice("full", "half")),
+      bounce: read("bounce", 0.5, (raw) =>
+        /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) && Number(raw) <= 0.7 ? Number(raw) : null),
+      seed: read("seed", 20261121, integer(0xffffffff)),
+      lights: read("lights", 0, integer(MAX_LIGHTS)),
+      res: read("res", [DEFAULT_WIDTH, DEFAULT_HEIGHT], (raw) => {
+        const match = /^([1-9]\d*)x([1-9]\d*)$/i.exec(raw);
+        if (!match) return null;
+        const width = Number(match[1]);
+        const height = Number(match[2]);
+        return Number.isSafeInteger(width) && Number.isSafeInteger(height) ? [width, height] : null;
+      }),
+      bench: read("bench", "0", choice("0", "1", "sync")),
+      k: read("k", 20, (raw) => integer(100)(raw) || null),
+      notes,
+    };
+  }
+
+  function seededRandom(seed) {
+    let state = seed >>> 0;
+    return () => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+  }
+
+  // Each mover has a reserved pocket, so its animation never cuts through a wall.
+  const movers = [
+    { x: 153, y: 166, dx: 39, dy: 27, speed: 0.62, phase: 0.2, radius: 12, rgb: [14, 3.4, 0.35] },
+    { x: 381, y: 324, dx: 44, dy: 25, speed: 0.49, phase: 2.1, radius: 11, rgb: [0.2, 8.5, 13] },
+    { x: 619, y: 165, dx: 34, dy: 32, speed: 0.55, phase: 4.0, radius: 10, rgb: [6.6, 0.8, 13] },
+  ];
+
+  function createScene(seed, extraCount) {
+    const random = seededRandom(seed);
+    const pixels = new Uint8Array(WIDTH * HEIGHT * 4);
+    const stone = [
+      [197, 193, 188], [111, 165, 98], [213, 133, 111],
+    ];
+    const floor = [105, 109, 116];
+    function paint(x, y, color, solid) {
+      const index = (y * WIDTH + x) * 4;
+      const shade = 0.92 + 0.08 * Math.sin(x * 0.089 + Math.sin(y * 0.074)) * Math.cos(y * 0.108);
+      pixels[index] = Math.round(color[0] * shade);
+      pixels[index + 1] = Math.round(color[1] * shade);
+      pixels[index + 2] = Math.round(color[2] * shade);
+      pixels[index + 3] = solid ? 255 : 0;
+    }
+    function shape(x, y, w, h, color, circle = false) {
+      for (let py = Math.max(0, y); py < Math.min(HEIGHT, y + h); py++) {
+        for (let px = Math.max(0, x); px < Math.min(WIDTH, x + w); px++) {
+          if (circle && Math.hypot(px + 0.5 - x - w / 2, py + 0.5 - y - h / 2) > w / 2) continue;
+          paint(px, py, color, true);
+        }
+      }
+    }
+    function intersectsPocket(x, y, w, h) {
+      return movers.some((light) => {
+        const rx = light.dx + light.radius + 3;
+        const ry = light.dy + light.radius + 3;
+        return x < light.x + rx && x + w > light.x - rx && y < light.y + ry && y + h > light.y - ry;
+      });
+    }
+    for (let y = 0; y < HEIGHT; y++) {
+      for (let x = 0; x < WIDTH; x++) paint(x, y, floor, false);
+    }
+    // A perimeter with openings and seeded pillars and partitions inside.
+    shape(12, 12, 290, 12, stone[0]);
+    shape(350, 12, 406, 12, stone[0]);
+    shape(12, 456, 443, 12, stone[1]);
+    shape(536, 456, 220, 12, stone[0]);
+    shape(12, 24, 12, 432, stone[2]);
+    shape(744, 24, 12, 432, stone[1]);
+    for (let i = 0; i < 36; i++) {
+      const circle = i % 3 === 0;
+      const long = 26 + Math.floor(random() * 84);
+      const thick = 10 + Math.floor(random() * 18);
+      const w = circle || i % 2 === 0 ? long : thick;
+      const h = circle ? long : i % 2 === 0 ? thick : long;
+      const x = 31 + Math.floor(random() * (WIDTH - 62 - w));
+      const y = 31 + Math.floor(random() * (HEIGHT - 62 - h));
+      const color = stone[i % stone.length];
+      if (!intersectsPocket(x, y, w, h)) shape(x, y, w, h, color, circle);
+    }
+
+    // The first three instance positions change. All other attributes are static.
+    const data = new Float32Array((movers.length + extraCount) * 6);
+    for (let i = 0; i < movers.length; i++) {
+      const light = movers[i];
+      data.set([light.x, light.y, light.radius, ...light.rgb], i * 6);
+    }
+    for (let i = movers.length; i < movers.length + extraCount; i++) {
+      const x = 12 + random() * (WIDTH - 24);
+      const y = 12 + random() * (HEIGHT - 24);
+      const rgb = movers[(i - movers.length) % movers.length].rgb;
+      const power = 0.14 + 0.12 * random();
+      data.set([x, y, 3 + random(), rgb[0] * power, rgb[1] * power, rgb[2] * power], i * 6);
+    }
+    return { pixels, data };
+  }
+
+  const fullscreenVertex = `#version 300 es
+  precision highp float;
+  precision highp int;
+  void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  }`;
+
+  const lightVertex = `#version 300 es
+  precision highp float;
+  precision highp int;
+  layout(location = 0) in vec3 aDisk;
+  layout(location = 1) in vec3 aEmission;
+  uniform vec2 uZone;
+  out vec2 vDisk;
+  flat out vec3 vEmission;
+  void main() {
+    vDisk = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+    vEmission = aEmission;
+    vec2 position = aDisk.xy + vDisk * aDisk.z;
+    gl_Position = vec4(position / uZone * 2.0 - 1.0, 0.0, 1.0);
+  }`;
+
+  function shaderSources(byteFormat, jfaScale) {
+    const header = `#version 300 es
+  precision highp float;
+  precision highp int;
+  precision highp sampler2D;
+  #define BYTE_FORMAT ${byteFormat ? 1 : 0}
+  #define JFA_SCALE ${jfaScale}
+  const vec2 ZONE = vec2(${WIDTH}.0, ${HEIGHT}.0);
+  `;
+    const radiance = `
+  vec3 encodeRadiance(vec3 color) {
+  #if BYTE_FORMAT
+    return sqrt(clamp(color / 16.0, 0.0, 1.0));
+  #else
+    return color;
+  #endif
+  }
+
+  vec4 decodeRay(vec4 value) {
+  #if BYTE_FORMAT
+    value.rgb = value.rgb * value.rgb * 16.0;
+  #endif
+    return value;
+  }
+
+  // local is expressed in block texels, with centers at half-integers.
+  vec4 sampleBlock(sampler2D image, ivec2 origin, ivec2 size, vec2 local) {
+    local = clamp(local, vec2(0.5), vec2(size) - 0.5);
+  #if BYTE_FORMAT
+    // Interpolate after decoding to keep filtering in linear light.
+    vec2 position = local - 0.5;
+    ivec2 low = ivec2(position);
+    ivec2 high = min(low + 1, size - 1);
+    vec2 weight = fract(position);
+    vec4 lo = mix(decodeRay(texelFetch(image, origin + low, 0)),
+                  decodeRay(texelFetch(image, origin + ivec2(high.x, low.y), 0)), weight.x);
+    vec4 hi = mix(decodeRay(texelFetch(image, origin + ivec2(low.x, high.y), 0)),
+                  decodeRay(texelFetch(image, origin + high, 0)), weight.x);
+    return mix(lo, hi, weight.y);
+  #else
+    return texture(image, (vec2(origin) + local) / vec2(textureSize(image, 0)));
+  #endif
+  }`;
+    const jfa = `
+  bool occupied(sampler2D materials, ivec2 p) {
+    return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(ZONE))) &&
+           texelFetch(materials, p, 0).a > 0.5;
+  }
+
+  // Store integer pixel indices exactly, including on the RGBA8 path.
+  vec4 packSeed(ivec2 seed) {
+  #if BYTE_FORMAT
+    ivec2 v = seed + 1;
+    return vec4(v.x & 255, v.x >> 8, v.y & 255, v.y >> 8) / 255.0;
+  #else
+    return vec4(vec2(seed), 0.0, 1.0);
+  #endif
+  }
+
+  ivec2 unpackSeed(vec4 color) {
+  #if BYTE_FORMAT
+    ivec4 v = ivec4(round(color * 255.0));
+    return ivec2(v.r + (v.g << 8), v.b + (v.a << 8)) - 1;
+  #else
+    return ivec2(color.rg);
+  #endif
+  }
+
+  vec4 packDistance(float distanceToSeed) {
+  #if BYTE_FORMAT
+    int v = int(floor(distanceToSeed * 64.0));
+    return vec4(float(v & 255) / 255.0, float(v >> 8) / 255.0, 0.0, 1.0);
+  #else
+    return vec4(distanceToSeed, 0.0, 0.0, 1.0);
+  #endif
+  }
+
+  float unpackDistance(vec4 color) {
+  #if BYTE_FORMAT
+    ivec2 v = ivec2(round(color.rg * 255.0));
+    return float(v.r + (v.g << 8)) / 64.0;
+  #else
+    return color.r;
+  #endif
+  }`;
+    return {
+      scene: header + `
+  uniform sampler2D uWorld;
+  layout(location = 0) out vec4 oMaterial;
+  layout(location = 1) out vec4 oEmission;
+  void main() {
+    oMaterial = texelFetch(uWorld, ivec2(gl_FragCoord.xy), 0);
+    oEmission = vec4(0.0);
+  }`,
+      light: header + radiance + `
+  in vec2 vDisk;
+  flat in vec3 vEmission;
+  layout(location = 0) out vec4 oMaterial;
+  layout(location = 1) out vec4 oEmission;
+  void main() {
+    if (dot(vDisk, vDisk) > 1.0) discard;
+    oMaterial = vec4(0.0, 0.0, 0.0, 1.0);
+    oEmission = vec4(encodeRadiance(vEmission), 1.0);
+  }`,
+      seed: header + jfa + `
+  uniform sampler2D uMaterials;
+  out vec4 oSeed;
+  bool surface(ivec2 p) {
+    return occupied(uMaterials, p) &&
+           !(occupied(uMaterials, p + ivec2(-1, 0)) &&
+             occupied(uMaterials, p + ivec2(1, 0)) &&
+             occupied(uMaterials, p + ivec2(0, -1)) &&
+             occupied(uMaterials, p + ivec2(0, 1)));
+  }
+  void main() {
+    ivec2 base = ivec2(gl_FragCoord.xy) * JFA_SCALE;
+    ivec2 seed = ivec2(-1);
+    // Half resolution still searches all four source pixels for a surface.
+    for (int y = 0; y < JFA_SCALE; ++y) {
+      for (int x = 0; x < JFA_SCALE; ++x) {
+        ivec2 p = base + ivec2(x, y);
+        if (seed.x < 0 && surface(p)) seed = p;
+      }
+    }
+    oSeed = packSeed(seed);
+  }`,
+      jump: header + jfa + `
+  uniform sampler2D uSeeds;
+  uniform int uJump;
+  out vec4 oSeed;
+  void main() {
+    ivec2 cell = ivec2(gl_FragCoord.xy);
+    ivec2 size = textureSize(uSeeds, 0);
+    vec2 position = gl_FragCoord.xy * float(JFA_SCALE);
+    float best = 1e20;
+    ivec2 seed = ivec2(-1);
+    for (int y = -1; y <= 1; ++y) {
+      for (int x = -1; x <= 1; ++x) {
+        ivec2 neighbor = cell + ivec2(x, y) * uJump;
+        if (any(lessThan(neighbor, ivec2(0))) || any(greaterThanEqual(neighbor, size))) continue;
+        ivec2 candidate = unpackSeed(texelFetch(uSeeds, neighbor, 0));
+        if (candidate.x < 0) continue;
+        vec2 offset = vec2(candidate) + 0.5 - position;
+        float squared = dot(offset, offset);
+        if (squared < best) {
+          best = squared;
+          seed = candidate;
+        }
+      }
+    }
+    oSeed = packSeed(seed);
+  }`,
+      distance: header + jfa + `
+  uniform sampler2D uSeeds;
+  uniform sampler2D uMaterials;
+  out vec4 oDistance;
+  void main() {
+    vec2 position = gl_FragCoord.xy * float(JFA_SCALE);
+    ivec2 seed = unpackSeed(texelFetch(uSeeds, ivec2(gl_FragCoord.xy), 0));
+    // A missing seed is beyond the reach of 64 + 32 + ... + 1 JFA cells.
+    float d = seed.x < 0 ? 120.0 * float(JFA_SCALE) : length(position - vec2(seed) - 0.5);
+    if (occupied(uMaterials, ivec2(position))) d = 0.0;
+    oDistance = packDistance(d);
+  }`,
+      trace: header + radiance + jfa + `
+  uniform sampler2D uMaterials;
+  uniform sampler2D uEmission;
+  uniform sampler2D uDistance;
+  uniform sampler2D uPrevious;
+  uniform ivec2 uGrid;
+  uniform int uRaySide;
+  uniform float uSpacing;
+  uniform float uBaseSpacing;
+  uniform vec2 uInterval;
+  uniform float uBounce;
+  out vec4 oRay;
+  const vec3 ENV = vec3(0.010, 0.014, 0.022);
+
+  vec4 traceRay(vec2 origin, vec2 direction) {
+    float t = uInterval.x;
+    // At least one pixel per step. 912 steps cover the zone diagonal.
+    for (int step = 0; step < 912; ++step) {
+      if (t >= uInterval.y) break;
+      vec2 p = origin + t * direction;
+      if (any(lessThan(p, vec2(0.0))) || any(greaterThanEqual(p, ZONE))) return vec4(ENV, 0.0);
+      ivec2 texel = ivec2(p);
+      vec4 material = texelFetch(uMaterials, texel, 0);
+      if (material.a > 0.5) {
+        vec3 value = decodeRay(texelFetch(uEmission, texel, 0)).rgb;
+        if (uBounce > 0.0 && any(greaterThan(material.rgb, vec3(0.0)))) {
+          // Sample on the incident side of the surface, where probes see incoming light.
+          vec2 surface = p - direction * (uBaseSpacing + 0.75);
+          vec3 incident = sampleBlock(uPrevious, ivec2(0), textureSize(uPrevious, 0),
+                                     surface / uBaseSpacing).rgb;
+          value += material.rgb * uBounce * incident;
+        }
+        return vec4(value, 0.0);
+      }
+      float distanceToSeed = unpackDistance(texelFetch(uDistance, texel / JFA_SCALE, 0));
+      // Allow for the field sample footprint and the finite size of a seed pixel.
+      float margin = 0.71 * float(JFA_SCALE) + 0.85;
+  #if JFA_SCALE == 2
+      margin += 1.42; // Half-resolution cells can share one representative seed.
+  #endif
+      t += min(max(1.0, distanceToSeed - margin), uInterval.y - t);
+    }
+    return vec4(0.0, 0.0, 0.0, 1.0);
+  }
+
+  void main() {
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    ivec2 tile = texel / uGrid;
+    int ray = tile.x + tile.y * uRaySide;
+    float angle = 6.28318530718 * (float(ray) + 0.5) / float(uRaySide * uRaySide);
+    vec2 direction = vec2(cos(angle), sin(angle));
+    // A padded edge probe can land exactly on the zone boundary.
+    vec2 origin = min((vec2(texel % uGrid) + 0.5) * uSpacing, ZONE - 0.5);
+    vec4 result = traceRay(origin, direction);
+    oRay = vec4(encodeRadiance(result.rgb), result.a);
+  }`,
+      merge: header + radiance + `
+  uniform sampler2D uNear;
+  uniform sampler2D uFar;
+  uniform ivec2 uGrid;
+  uniform ivec2 uFarGrid;
+  uniform int uRaySide;
+  uniform bool uHasFar;
+  out vec4 oMerged;
+  void main() {
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    ivec2 probe = texel % uGrid;
+    ivec2 tile = texel / uGrid;
+    int parentSide = uRaySide / 2;
+    int firstRay = 4 * (tile.x + tile.y * parentSide);
+    vec2 farProbe = (vec2(probe) + 0.5) * 0.5;
+    vec4 sum = vec4(0.0);
+    for (int child = 0; child < 4; ++child) {
+      int ray = firstRay + child;
+      ivec2 rayTile = ivec2(ray % uRaySide, ray / uRaySide);
+      vec4 value = decodeRay(texelFetch(uNear, rayTile * uGrid + probe, 0));
+      if (uHasFar && value.a > 0.0) {
+        vec4 farRay = sampleBlock(uFar, rayTile * uFarGrid, uFarGrid, farProbe);
+        value = vec4(value.rgb + value.a * farRay.rgb, value.a * farRay.a);
+      }
+      sum += value;
+    }
+    vec4 mean = sum * 0.25;
+    oMerged = vec4(encodeRadiance(mean.rgb), mean.a);
+  }`,
+      lighting: header + radiance + jfa + `
+  uniform sampler2D uMaterials;
+  uniform sampler2D uEmission;
+  uniform sampler2D uIrradiance;
+  uniform float uSpacing;
+  out vec4 oColor;
+  void main() {
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    vec4 material = texelFetch(uMaterials, texel, 0);
+    vec3 emissive = decodeRay(texelFetch(uEmission, texel, 0)).rgb;
+    vec2 sampleAt = gl_FragCoord.xy;
+    if (material.a > 0.5 && any(greaterThan(material.rgb, vec3(0.0)))) {
+      // Light the exposed rim from the air side of the material boundary.
+      vec2 normal = vec2(
+        float(occupied(uMaterials, texel - ivec2(2, 0))) - float(occupied(uMaterials, texel + ivec2(2, 0))),
+        float(occupied(uMaterials, texel - ivec2(0, 2))) - float(occupied(uMaterials, texel + ivec2(0, 2))));
+      if (dot(normal, normal) > 0.0) sampleAt += normalize(normal) * (uSpacing + 1.0);
+    }
+    vec3 irradiance = sampleBlock(uIrradiance, ivec2(0), textureSize(uIrradiance, 0),
+                                  sampleAt / uSpacing).rgb;
+    oColor = vec4(encodeRadiance(material.rgb * irradiance + emissive), 1.0);
+  }`,
+      post: header + radiance + `
+  uniform sampler2D uColor;
+  uniform vec2 uOutput;
+  out vec4 oScreen;
+  vec3 srgb(vec3 linearColor) {
+    return mix(1.055 * pow(linearColor, vec3(1.0 / 2.4)) - 0.055, 12.92 * linearColor,
+               lessThanEqual(linearColor, vec3(0.0031308)));
+  }
+  void main() {
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec3 color = sampleBlock(uColor, ivec2(0), ivec2(ZONE), uv * ZONE).rgb;
+    oScreen = vec4(srgb(color / (1.0 + color)), 1.0);
+  }`,
+    };
+  }
+
+  function createProgram(gl, vertexSource, fragmentSource, name) {
+    function compile(type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      return shader;
+    }
+    const vertex = compile(gl.VERTEX_SHADER, vertexSource);
+    const fragment = compile(gl.FRAGMENT_SHADER, fragmentSource);
+    const handle = gl.createProgram();
+    gl.attachShader(handle, vertex);
+    gl.attachShader(handle, fragment);
+    gl.linkProgram(handle);
+    if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) {
+      const log = [gl.getProgramInfoLog(handle), gl.getShaderInfoLog(vertex), gl.getShaderInfoLog(fragment)]
+        .filter(Boolean).join("\n");
+      throw new Error(`Шейдер ${name} не запустился. ${log}`);
+    }
+    gl.deleteShader(vertex);
+    gl.deleteShader(fragment);
+    const uniforms = {};
+    const count = gl.getProgramParameter(handle, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < count; i++) {
+      const { name: uniform } = gl.getActiveUniform(handle, i);
+      uniforms[uniform] = gl.getUniformLocation(handle, uniform);
+    }
+    return { handle, uniforms };
+  }
+
+  function texture2D(gl, width, height, format, filter) {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  function framebuffer(gl, textures) {
+    const handle = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, handle);
+    const attachments = textures.map((texture, index) => {
+      const attachment = gl.COLOR_ATTACHMENT0 + index;
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
+      return attachment;
+    });
+    gl.drawBuffers(attachments);
+    return handle;
+  }
+
+  function hasRenderableFloat(gl) {
+    if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) {
+      return false;
+    }
+    const material = texture2D(gl, 4, 4, gl.RGBA8, gl.NEAREST);
+    const emission = texture2D(gl, 4, 4, gl.RGBA16F, gl.LINEAR);
+    const handle = framebuffer(gl, [material, emission]);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(handle);
+    gl.deleteTexture(emission);
+    gl.deleteTexture(material);
+    return complete;
+  }
+
+  function currentResolution(gl, options, notes) {
+    const [width, height] = options.res;
+    const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    // Limit the drawing buffer to a size also portable across canvas implementations.
+    const maxSide = 8192;
+    const maxPixels = 4096 * 4096;
+    if (width > Math.min(maxWidth, maxSide) || height > Math.min(maxHeight, maxSide) ||
+        width * height > maxPixels) {
+      notes.push("?res: размер превышает лимит холста, использован 1920×1080.");
+      return [DEFAULT_WIDTH, DEFAULT_HEIGHT];
+    }
+    return options.res;
+  }
+
+  class Pipeline {
+    constructor(gl, options, scene, notes) {
+      this.gl = gl;
+      this.byteFormat = options.fmt === "8" || !hasRenderableFloat(gl);
+      this.format = this.byteFormat ? "8" : "16f";
+      if (options.fmt === "16f" && this.byteFormat) {
+        notes.push("?fmt=16f: RGBA16F недоступен, использован RGBA8.");
+      }
+      this.jfaScale = options.jfa === "half" ? 2 : 1;
+      this.options = options;
+      [canvas.width, canvas.height] = currentResolution(gl, options, notes);
+      if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) {
+        canvas.width = DEFAULT_WIDTH;
+        canvas.height = DEFAULT_HEIGHT;
+        notes.push("?res: браузер ограничил буфер, запрошен 1920×1080.");
+      }
+      this.screen = { handle: null, width: gl.drawingBufferWidth, height: gl.drawingBufferHeight };
+      if (this.screen.width < 1 || this.screen.height < 1) throw new Error("Холст WebGL2 недоступен.");
+      if (this.screen.width !== canvas.width || this.screen.height !== canvas.height) {
+        notes.push(`Фактический буфер холста: ${this.screen.width}×${this.screen.height}.`);
+      }
+      canvas.style.setProperty("--aspect", this.screen.width / this.screen.height);
+      gl.disable(gl.DITHER);
+      this.emptyVao = gl.createVertexArray();
+
+      const fragments = shaderSources(this.byteFormat, this.jfaScale);
+      this.programs = {};
+      for (const [name, source] of Object.entries(fragments)) {
+        this.programs[name] = createProgram(gl, name === "light" ? lightVertex : fullscreenVertex, source, name);
+      }
+
+      this.lightCount = scene.data.length / 6;
+      this.lightData = scene.data.subarray(0, movers.length * 6);
+      this.lightBuffer = gl.createBuffer();
+      this.lightVao = gl.createVertexArray();
+      gl.bindVertexArray(this.lightVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.lightBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, scene.data, gl.DYNAMIC_DRAW);
+      for (let index = 0; index < 2; index++) {
+        gl.vertexAttribPointer(index, 3, gl.FLOAT, false, 24, 12 * index);
+        gl.enableVertexAttribArray(index);
+        gl.vertexAttribDivisor(index, 1);
+      }
+      gl.bindVertexArray(this.emptyVao);
+
+      const format = this.byteFormat ? gl.RGBA8 : gl.RGBA16F;
+      const filter = this.byteFormat ? gl.NEAREST : gl.LINEAR;
+      function target(width, height, textures) {
+        const handle = framebuffer(gl, textures);
+        const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        if (status !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error(`Кадровый буфер ${width}×${height} недоступен (0x${status.toString(16)}).`);
+        }
+        return { handle, width, height, texture: textures[0] };
+      }
+      function buffer(width, height, filtering = gl.NEAREST) {
+        return target(width, height, [texture2D(gl, width, height, format, filtering)]);
+      }
+
+      this.world = texture2D(gl, WIDTH, HEIGHT, gl.RGBA8, gl.NEAREST);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, scene.pixels);
+      this.materials = texture2D(gl, WIDTH, HEIGHT, gl.RGBA8, gl.NEAREST);
+      this.emission = texture2D(gl, WIDTH, HEIGHT, format, gl.NEAREST);
+      this.scene = target(WIDTH, HEIGHT, [this.materials, this.emission]);
+      const jfaWidth = WIDTH / this.jfaScale;
+      const jfaHeight = HEIGHT / this.jfaScale;
+      this.seedA = buffer(jfaWidth, jfaHeight);
+      this.seedB = buffer(jfaWidth, jfaHeight);
+      this.distance = buffer(jfaWidth, jfaHeight);
+      this.color = buffer(WIDTH, HEIGHT, filter);
+
+      this.cascades = [];
+      for (let i = 0; i < options.n; i++) {
+        const spacing = options.dz * 2 ** i;
+        const cols = Math.ceil(WIDTH / spacing);
+        const rows = Math.ceil(HEIGHT / spacing);
+        const raySide = 2 ** (i + 1);
+        const parentSide = raySide / 2;
+        const start = options.dz * (4 ** i - 1) / 3;
+        const end = i + 1 < options.n
+          ? options.dz * (4 ** (i + 1) - 1) / 3
+          : Math.max(start + 1, Math.hypot(WIDTH, HEIGHT) + 1);
+        this.cascades.push({
+          cols, rows, spacing, raySide, start, end,
+          trace: buffer(cols * raySide, rows * raySide),
+          merged: i === 0 ? null : buffer(cols * parentSide, rows * parentSide, filter),
+        });
+      }
+      const base = this.cascades[0];
+      this.previous = buffer(base.cols, base.rows, filter);
+      this.current = buffer(base.cols, base.rows, filter);
+      const zero = new Float32Array(4);
+      gl.clearBufferfv(gl.COLOR, 0, zero);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.previous.handle);
+      gl.clearBufferfv(gl.COLOR, 0, zero);
+      this.upperStart = Math.ceil(options.n / 2);
+      this.upperPeriod = 2 ** options.amort;
+      this.frameNumber = 0;
+      this.timer = GpuTimer.create(gl, 12 + 2 * options.n);
+    }
+
+    use(program, target) {
+      const gl = this.gl;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.handle);
+      gl.viewport(0, 0, target.width, target.height);
+      gl.useProgram(program.handle);
+      return program.uniforms;
+    }
+
+    bind(sampler, unit, texture) {
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.uniform1i(sampler, unit);
+    }
+
+    begin(stage) {
+      if (this.timer) this.timer.begin(stage);
+    }
+
+    end() {
+      if (this.timer) this.timer.end();
+    }
+
+    draw(stage) {
+      this.begin(stage);
+      this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+      this.end();
+    }
+
+    drawScene(time) {
+      const gl = this.gl;
+      const programs = this.programs;
+      for (let i = 0; i < movers.length; i++) {
+        const light = movers[i];
+        const angle = time * light.speed + light.phase;
+        this.lightData[i * 6] = light.x + light.dx * Math.cos(angle);
+        this.lightData[i * 6 + 1] = light.y + light.dy * Math.sin(angle);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.lightBuffer);
+      const u = this.use(programs.scene, this.scene);
+      this.bind(u.uWorld, 0, this.world);
+
+      this.begin(SCENE);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.lightData);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.useProgram(programs.light.handle);
+      gl.uniform2f(programs.light.uniforms.uZone, WIDTH, HEIGHT);
+      gl.bindVertexArray(this.lightVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lightCount);
+      this.end();
+      gl.bindVertexArray(this.emptyVao);
+    }
+
+    drawJfa() {
+      const gl = this.gl;
+      const programs = this.programs;
+      let source = this.seedA;
+      let target = this.seedB;
+      let u = this.use(programs.seed, source);
+      this.bind(u.uMaterials, 0, this.materials);
+      this.draw(SEED);
+      for (let jump = 64; jump >= 1; jump /= 2) {
+        u = this.use(programs.jump, target);
+        this.bind(u.uSeeds, 0, source.texture);
+        gl.uniform1i(u.uJump, jump);
+        this.draw(JUMP);
+        const swap = source;
+        source = target;
+        target = swap;
+      }
+      u = this.use(programs.distance, this.distance);
+      this.bind(u.uSeeds, 0, source.texture);
+      this.bind(u.uMaterials, 1, this.materials);
+      this.draw(DISTANCE);
+    }
+
+    cascadeCount(frame) {
+      return frame % this.upperPeriod === 0 ? this.cascades.length : this.upperStart;
+    }
+
+    drawTrace(count) {
+      const gl = this.gl;
+      const cascades = this.cascades;
+      for (let i = 0; i < count; i++) {
+        const level = cascades[i];
+        const u = this.use(this.programs.trace, level.trace);
+        this.bind(u.uMaterials, 0, this.materials);
+        this.bind(u.uEmission, 1, this.emission);
+        this.bind(u.uDistance, 2, this.distance.texture);
+        this.bind(u.uPrevious, 3, this.previous.texture);
+        gl.uniform2i(u.uGrid, level.cols, level.rows);
+        gl.uniform1i(u.uRaySide, level.raySide);
+        gl.uniform1f(u.uSpacing, level.spacing);
+        gl.uniform1f(u.uBaseSpacing, this.options.dz);
+        gl.uniform2f(u.uInterval, level.start, level.end);
+        gl.uniform1f(u.uBounce, this.options.bounce);
+        this.draw(TRACE);
+      }
+    }
+
+    drawMerge(count) {
+      const gl = this.gl;
+      const cascades = this.cascades;
+      for (let i = count - 1; i >= 0; i--) {
+        const level = cascades[i];
+        // The last merge has one output direction and is the base mean (P8).
+        const target = i === 0 ? this.current : level.merged;
+        const far = cascades[i + 1];
+        const u = this.use(this.programs.merge, target);
+        this.bind(u.uNear, 0, level.trace.texture);
+        this.bind(u.uFar, 1, far ? far.merged.texture : this.previous.texture);
+        gl.uniform2i(u.uGrid, level.cols, level.rows);
+        gl.uniform2i(u.uFarGrid, far ? far.cols : 1, far ? far.rows : 1);
+        gl.uniform1i(u.uRaySide, level.raySide);
+        gl.uniform1i(u.uHasFar, far ? 1 : 0);
+        this.draw(i === 0 ? MEAN : MERGE);
+      }
+    }
+
+    render(time, count = this.cascadeCount(this.frameNumber)) {
+      const gl = this.gl;
+      this.drawScene(time);
+      this.drawJfa();
+      this.drawTrace(count);
+      this.drawMerge(count);
+
+      let u = this.use(this.programs.lighting, this.color);
+      this.bind(u.uMaterials, 0, this.materials);
+      this.bind(u.uEmission, 1, this.emission);
+      this.bind(u.uIrradiance, 2, this.current.texture);
+      gl.uniform1f(u.uSpacing, this.options.dz);
+      this.draw(LIGHTING);
+
+      u = this.use(this.programs.post, this.screen);
+      this.bind(u.uColor, 0, this.color.texture);
+      gl.uniform2f(u.uOutput, this.screen.width, this.screen.height);
+      this.draw(POST);
+
+      const swap = this.previous;
+      this.previous = this.current;
+      this.current = swap;
+      this.frameNumber++;
+    }
+  }
+
+  class SyncBenchmark {
+    constructor(pipeline, k) {
+      this.pipeline = pipeline;
+      this.k = k;
+      this.pausedAt = performance.now();
+      this.pixel = new Uint8Array(4);
+      this.samples = syncGroups.map(() => new Float64Array(SYNC_REPEATS));
+      const gl = pipeline.gl;
+      const fragment = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+${syncSamplers.map((name) => `uniform sampler2D ${name};`).join("\n")}
+out vec4 oPixel;
+void main() {
+  oPixel = fract((${syncSamplers.map((name) => `texelFetch(${name}, ivec2(0), 0)`).join(" + ")}) * 0.125);
+}`;
+      this.program = createProgram(gl, fullscreenVertex, fragment, "sync");
+      const texture = texture2D(gl, 1, 1, gl.RGBA8, gl.NEAREST);
+      this.target = { handle: framebuffer(gl, [texture]), width: 1, height: 1, texture };
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(this.target.handle);
+        gl.deleteTexture(texture);
+        gl.deleteProgram(this.program.handle);
+        throw new Error("Буфер чтения недоступен.");
+      }
+      this.restart();
+    }
+
+    restart() {
+      this.warmupStart = null;
+      this.warmupPrevious = null;
+      this.batch = 0;
+    }
+
+    read(stage) {
+      const p = this.pipeline;
+      const gl = p.gl;
+      if (stage === GPU_TOTAL) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      } else {
+        const source = stage === JFA_TOTAL ? p.distance : p.current;
+        const u = p.use(this.program, this.target);
+        // Make the byte readback depend on the preceding pass, including every trace atlas.
+        for (let i = 0; i < syncSamplers.length; i++) {
+          const input = stage === TRACE ? p.cascades[i % p.cascades.length].trace : source;
+          p.bind(u[syncSamplers[i]], i, input.texture);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.pixel);
+    }
+
+    measureNext() {
+      const p = this.pipeline;
+      const group = this.batch % syncGroups.length;
+      const repeat = Math.floor(this.batch / syncGroups.length);
+      const { stage } = syncGroups[group];
+
+      // Drain unmeasured work, then subtract the same readback with an empty queue.
+      this.read(stage);
+      let start = performance.now();
+      this.read(stage);
+      const baseline = performance.now() - start;
+
+      start = performance.now();
+      for (let i = 0; i < this.k; i++) {
+        const count = p.cascadeCount(i);
+        switch (stage) {
+          case JFA_TOTAL: p.drawJfa(); break;
+          case TRACE: p.drawTrace(count); break;
+          case MERGE_TOTAL: p.drawMerge(count); break;
+          case RC_TOTAL:
+            p.drawJfa();
+            p.drawTrace(count);
+            p.drawMerge(count);
+            break;
+          case GPU_TOTAL: p.render(SYNC_TIME, count); break;
+        }
+      }
+      this.read(stage);
+      const elapsed = performance.now() - start;
+      const gl = p.gl;
+      const error = gl.getError();
+      if (gl.isContextLost() || error !== gl.NO_ERROR) {
+        throw new Error(`Синхронизация WebGL2 завершилась ошибкой (0x${error.toString(16)}).`);
+      }
+      this.samples[group][repeat] = Math.max(0, elapsed - baseline) / this.k;
+      this.batch++;
+      return this.batch === syncGroups.length * SYNC_REPEATS;
+    }
+
+    medians() {
+      return this.samples.map((samples) => samples.sort()[Math.floor(SYNC_REPEATS / 2)]);
+    }
+
+    dispose() {
+      const gl = this.pipeline.gl;
+      gl.deleteFramebuffer(this.target.handle);
+      gl.deleteTexture(this.target.texture);
+      gl.deleteProgram(this.program.handle);
+    }
+  }
+
+  class SampleWindow {
+    constructor(columns) {
+      this.columns = columns;
+      this.time = new Float64Array(SAMPLE_CAPACITY);
+      this.values = new Float64Array(SAMPLE_CAPACITY * columns);
+      this.scratch = new Float64Array(SAMPLE_CAPACITY);
+      this.clear();
+    }
+
+    clear() {
+      this.next = 0;
+      this.count = 0;
+    }
+
+    add(time, values) {
+      this.time[this.next] = time;
+      this.values.set(values, this.next * this.columns);
+      this.next = (this.next + 1) % SAMPLE_CAPACITY;
+      this.count = Math.min(this.count + 1, SAMPLE_CAPACITY);
+    }
+
+    summarize(since) {
+      let start = (this.next - this.count + SAMPLE_CAPACITY) % SAMPLE_CAPACITY;
+      let count = this.count;
+      while (count > 0 && this.time[start] < since) {
+        start = (start + 1) % SAMPLE_CAPACITY;
+        count--;
+      }
+      const columns = [];
+      for (let col = 0; col < this.columns; col++) {
+        let ema = NaN;
+        for (let n = 0; n < count; n++) {
+          const index = (start + n) % SAMPLE_CAPACITY;
+          const value = this.values[index * this.columns + col];
+          this.scratch[n] = value;
+          ema = n === 0 ? value : ema + 0.1 * (value - ema);
+        }
+        this.scratch.subarray(0, count).sort();
+        columns.push({
+          ema,
+          p50: count > 0 ? this.scratch[Math.ceil(count * 0.5) - 1] : NaN,
+          p95: count > 0 ? this.scratch[Math.ceil(count * 0.95) - 1] : NaN,
+        });
+      }
+      return { count, columns };
+    }
+  }
+
+  class GpuTimer {
+    static create(gl, capacity) {
+      const extension = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+      if (!extension) return null;
+      const slots = [];
+      for (let i = 0; i < QUERY_FRAMES; i++) {
+        const queries = [];
+        slots.push({ queries, stages: new Uint8Array(capacity), time: 0, count: 0, valid: false });
+        for (let j = 0; j < capacity; j++) {
+          const query = gl.createQuery();
+          if (!query) {
+            for (const slot of slots) for (const item of slot.queries) gl.deleteQuery(item);
+            return null;
+          }
+          queries.push(query);
+        }
+      }
+      return new GpuTimer(gl, extension, slots);
+    }
+
+    constructor(gl, extension, slots) {
+      this.gl = gl;
+      this.extension = extension;
+      this.slots = slots;
+      this.sample = new Float64Array(stages.length);
+      this.head = 0;
+      this.pending = 0;
+      this.active = null;
+      this.disjoint = false;
+    }
+
+    discardPending() {
+      for (let i = 0; i < this.pending; i++) {
+        this.slots[(this.head + i) % QUERY_FRAMES].valid = false;
+      }
+    }
+
+    poll(samples) {
+      const gl = this.gl;
+      this.disjoint = Boolean(gl.getParameter(this.extension.GPU_DISJOINT_EXT));
+      if (this.disjoint) this.discardPending();
+
+      while (this.pending > 0) {
+        const slot = this.slots[this.head];
+        let ready = true;
+        for (let i = slot.count - 1; i >= 0; i--) {
+          if (!gl.getQueryParameter(slot.queries[i], gl.QUERY_RESULT_AVAILABLE)) {
+            ready = false;
+            break;
+          }
+        }
+        if (!ready) break;
+        if (slot.valid) {
+          this.sample.fill(0);
+          for (let i = 0; i < slot.count; i++) {
+            const ms = gl.getQueryParameter(slot.queries[i], gl.QUERY_RESULT) / 1e6;
+            this.sample[slot.stages[i]] += ms;
+          }
+          // Disjoint can arrive while results are being collected.
+          if (gl.getParameter(this.extension.GPU_DISJOINT_EXT)) {
+            this.disjoint = true;
+            this.discardPending();
+          } else {
+            const s = this.sample;
+            s[JFA_TOTAL] = s[SEED] + s[JUMP] + s[DISTANCE];
+            s[MERGE_TOTAL] = s[MERGE] + s[MEAN];
+            s[RC_TOTAL] = s[JFA_TOTAL] + s[TRACE] + s[MERGE_TOTAL];
+            s[GPU_TOTAL] = s[SCENE] + s[RC_TOTAL] + s[LIGHTING] + s[POST];
+            if (Number.isFinite(s[GPU_TOTAL]) && s[GPU_TOTAL] > 0) samples.add(slot.time, s);
+          }
+        }
+        this.head = (this.head + 1) % QUERY_FRAMES;
+        this.pending--;
+      }
+    }
+
+    beginFrame(time) {
+      if (this.pending === QUERY_FRAMES || this.disjoint) return;
+      const slot = this.slots[(this.head + this.pending) % QUERY_FRAMES];
+      slot.time = time;
+      slot.count = 0;
+      slot.valid = true;
+      this.active = slot;
+    }
+
+    begin(stage) {
+      if (!this.active) return;
+      const slot = this.active;
+      slot.stages[slot.count] = stage;
+      this.gl.beginQuery(this.extension.TIME_ELAPSED_EXT, slot.queries[slot.count]);
+    }
+
+    end() {
+      if (!this.active) return;
+      this.gl.endQuery(this.extension.TIME_ELAPSED_EXT);
+      this.active.count++;
+    }
+
+    endFrame() {
+      if (!this.active) return;
+      this.pending++;
+      this.active = null;
+    }
+  }
+
+  const options = parseOptions(location.search);
+  const timedBench = options.bench === "1";
+  const syncOnly = options.bench === "sync";
+  const cpuSamples = new SampleWindow(2);
+  const gpuSamples = new SampleWindow(stages.length);
+  const cpuSample = new Float64Array(2);
+
+  const rows = stages.map((label, index) => {
+    const row = document.createElement("tr");
+    const name = document.createElement("th");
+    name.scope = "row";
+    name.textContent = label;
+    row.append(name);
+    if (index === RC_TOTAL || index === GPU_TOTAL) row.className = "total";
+    const cells = [];
+    for (let i = 0; i < 3; i++) {
+      const cell = document.createElement("td");
+      row.append(cell);
+      cells.push(cell);
+    }
+    byId("passes").append(row);
+    return cells;
+  });
+
+  let gl = null;
+  let scene = null;
+  let pipeline = null;
+  let renderer = "";
+  let settings = "";
+  let animation = 0;
+  let origin = null;
+  let lastFrame = null;
+  let benchDone = false;
+  let drainTimedOut = false;
+  let syncRun = null;
+  let syncResult = null;
+  let syncDiagnostics = null;
+  let syncError = "";
+  let timersUnreliable = false;
+  let report = "";
+
+  function compactUserAgent(ua) {
+    const browser = /(?:EdgA?|EdgiOS)\/([\d.]+)/.exec(ua);
+    const firefox = /(?:Firefox|FxiOS)\/([\d.]+)/.exec(ua);
+    const chrome = /(?:Chrome|CriOS)\/([\d.]+)/.exec(ua);
+    const safari = /Version\/([\d.]+).*Safari\//.exec(ua);
+    const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" :
+      /iPhone|iPad/.test(ua) ? "iOS" : /Macintosh/.test(ua) ? "macOS" :
+      /Linux/.test(ua) ? "Linux" : "ОС неизвестна";
+    const name = browser ? `Edge/${browser[1]}` : firefox ? `Firefox/${firefox[1]}` :
+      chrome ? `Chrome/${chrome[1]}` : safari ? `Safari/${safari[1]}` : "Браузер неизвестен";
+    return `${name} · ${os}`;
+  }
+
+  const shortUA = compactUserAgent(navigator.userAgent);
+  const fixed = (value, decimals) => Number.isFinite(value) ? value.toFixed(decimals) : "—";
+
+  function show(element, message) {
+    if (element.textContent !== message) element.textContent = message;
+    element.hidden = !message;
+  }
+
+  function showStatus(message) {
+    show(ui.status, message);
+  }
+
+  function diagnostics(now) {
+    const since = timedBench || syncOnly ? -Infinity : now - LIVE_WINDOW_MS;
+    const gpu = gpuSamples.summarize(since);
+    const cpu = cpuSamples.summarize(since);
+    const frameP50 = cpu.columns[1].p50;
+    if (frameP50 > 0 && gpu.columns[GPU_TOTAL].p50 > 1.5 * frameP50) timersUnreliable = true;
+    return { gpu, cpu };
+  }
+
+  function updateOverlay() {
+    if (!pipeline || document.hidden || ((timedBench || syncOnly) && !syncRun && report)) return;
+
+    const now = performance.now();
+    const elapsed = origin === null ? 0 : Math.max(0, now - origin);
+    const benchEnd = WARMUP_MS + BENCH_MS;
+    const timingText = pipeline.timer ? "" : "GPU-таймеры недоступны. ";
+    const current = syncRun && syncDiagnostics ? syncDiagnostics : diagnostics(now);
+    const { gpu, cpu } = current;
+    ui.sync.disabled = Boolean(syncRun) || (timedBench && !benchDone);
+    if (syncRun) {
+      const warmed = syncRun.warmupStart !== null && now - syncRun.warmupStart >= SYNC_WARMUP_MS;
+      const batches = syncGroups.length * SYNC_REPEATS;
+      showStatus(timingText + (warmed
+        ? `Точный замер · ${syncRun.batch} / ${batches} серий.`
+        : "Точный замер · прогрев 1 с."));
+    } else if (timedBench) {
+      if (benchDone) {
+        showStatus(timingText + "Замер завершён · 10 с." +
+          (drainTimedOut ? " Часть GPU-запросов ещё не вернула результат." : ""));
+      } else if (elapsed < WARMUP_MS) {
+        showStatus(`${timingText}Прогрев · ${fixed(elapsed / 1000, 1)} / 3 с.`);
+      } else if (elapsed < benchEnd) {
+        showStatus(`${timingText}Замер · ${fixed((elapsed - WARMUP_MS) / 1000, 1)} / 10 с.`);
+      } else {
+        showStatus(timingText + "Ожидание результатов отправленных GPU-запросов…");
+      }
+    } else if (syncOnly) {
+      showStatus(timingText + (syncError ? "Точный замер остановлен." : "Точный замер завершён."));
+    } else {
+      showStatus(timingText.trim() || "Живой замер · последние 5 с.");
+    }
+    show(ui.syncMetrics, syncResult
+      ? `Точный замер · мс на выполнение (K=${options.k})\n` +
+        syncGroups.map(({ label }, i) => `${label} · ${fixed(syncResult[i], 2)}`).join("\n")
+      : syncError ? `Точный замер не завершён. ${syncError}` : "");
+    show(ui.timerWarning, timersUnreliable
+      ? "GPU-таймеры недостоверны на этой платформе — используйте точный замер" : "");
+    ui.metrics.hidden = !pipeline.timer;
+    if (pipeline.timer) {
+      for (let i = 0; i < rows.length; i++) {
+        const { ema, p50, p95 } = gpu.columns[i];
+        rows[i][0].textContent = fixed(ema, 2);
+        rows[i][1].textContent = fixed(p50, 2);
+        rows[i][2].textContent = fixed(p95, 2);
+      }
+      show(ui.coverage, `Кадры с GPU-замерами · ${gpu.count} из ${cpu.count}` +
+        (cpu.count > 0 && gpu.count === 0 ? " · нет валидных результатов" : ""));
+    }
+    const [submission, interval] = cpu.columns;
+    const fps = interval.p50 > 0 ? 1000 / interval.p50 : NaN;
+    show(ui.frame, `${fixed(fps, 1)} FPS · кадр p50 ${fixed(interval.p50, 1)} / p95 ${fixed(interval.p95, 1)} мс\n` +
+      `CPU p50 ${fixed(submission.p50, 2)} / p95 ${fixed(submission.p95, 2)} мс`);
+
+    if (syncRun || (timedBench && !benchDone) || (syncOnly && !syncResult && !syncError) ||
+        (!syncResult && !syncError && !timedBench && cpu.count === 0)) return;
+    const exported = syncDiagnostics || current;
+    const gpuMs = (index) => exported.gpu.count > 0 ? fixed(exported.gpu.columns[index].p50, 2) : "n/a";
+    const [cpuReport, frameReport] = exported.cpu.columns;
+    const syncReport = syncResult
+      ? ` | sync k=${options.k} ` +
+        syncGroups.map(({ report: label }, i) => `${label} ${fixed(syncResult[i], 2)} ms`).join(" · ")
+      : syncError ? " | sync=error" : "";
+    const timerFlag = !pipeline.timer ? "unavailable" : timersUnreliable ? "unreliable" :
+      exported.gpu.count === 0 ? "no-samples" : "ok";
+    const resolution = `${pipeline.screen.width}x${pipeline.screen.height}`;
+    report = `svetoch-rc-spike v1 | ${renderer} | ${shortUA} | ${resolution} | ${settings}` +
+      syncReport + ` | timers=${timerFlag}` +
+      ` | P3-P5 ${gpuMs(JFA_TOTAL)} ms | P6 ${gpuMs(TRACE)} | P7-P8 ${gpuMs(MERGE_TOTAL)}` +
+      ` | GPU total ${gpuMs(GPU_TOTAL)} | frame p50 ${fixed(frameReport.p50, 1)} p95 ${fixed(frameReport.p95, 1)}` +
+      ` | P3-P8 ${gpuMs(RC_TOTAL)} ms | CPU p50 ${fixed(cpuReport.p50, 2)} p95 ${fixed(cpuReport.p95, 2)}` +
+      ` | seed=${options.seed} lights=${options.lights} bench=${options.bench}` +
+      ` | GPU frames ${exported.gpu.count}/${exported.cpu.count}`;
+    ui.copy.disabled = false;
+    if (timedBench || syncOnly || syncResult || syncError) {
+      ui.result.value = report;
+      ui.result.hidden = false;
+    }
+  }
+
+  async function copyReport() {
+    if (!report) return;
+    const line = report;
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(line);
+        show(ui.copyStatus, "Скопировано.");
+        return;
+      }
+    } catch {
+      // A local file or an insecure origin may only support selection-based copying.
+    }
+    ui.result.value = line;
+    ui.result.hidden = false;
+    ui.result.focus();
+    ui.result.select();
+    ui.result.setSelectionRange(0, line.length);
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch { /* Manual copying is still available. */ }
+    show(ui.copyStatus, copied ? "Скопировано." : "Строка выделена. Скопируйте её вручную.");
+  }
+
+  function clearAsyncSamples() {
+    if (pipeline?.timer) pipeline.timer.discardPending();
+    cpuSamples.clear();
+    gpuSamples.clear();
+  }
+
+  function resetMeasurements() {
+    clearAsyncSamples();
+    syncRun?.dispose();
+    syncRun = null;
+    syncResult = null;
+    syncDiagnostics = null;
+    syncError = "";
+    timersUnreliable = false;
+    origin = null;
+    lastFrame = null;
+    benchDone = false;
+    drainTimedOut = false;
+    report = "";
+    ui.sync.disabled = true;
+    ui.copy.disabled = true;
+    ui.result.hidden = true;
+    show(ui.copyStatus, "");
+    show(ui.coverage, "");
+    show(ui.syncMetrics, "");
+    show(ui.timerWarning, "");
+  }
+
+  function renderFrame(time, started, previous, measure, sceneTime, pollTimers) {
+    const timer = pipeline.timer;
+    if (timer && pollTimers) {
+      timer.poll(gpuSamples);
+      if (measure) timer.beginFrame(time);
+    }
+    pipeline.render(sceneTime);
+    if (timer && pollTimers) timer.endFrame();
+    if (measure) {
+      cpuSample[0] = performance.now() - started;
+      cpuSample[1] = time - previous;
+      cpuSamples.add(time, cpuSample);
+    }
+  }
+
+  function startSync() {
+    if (!pipeline || syncRun || (timedBench && !benchDone)) return;
+    syncResult = null;
+    syncError = "";
+    if (syncOnly) clearAsyncSamples();
+    syncDiagnostics = syncOnly ? null : diagnostics(performance.now());
+    report = "";
+    ui.copy.disabled = true;
+    ui.result.hidden = true;
+    show(ui.copyStatus, "");
+    try {
+      syncRun = new SyncBenchmark(pipeline, options.k);
+    } catch (error) {
+      syncError = error.message;
+    }
+    updateOverlay();
+    if (!document.hidden && !animation) animation = requestAnimationFrame(onFrame);
+  }
+
+  function stepSync(time, started) {
+    const run = syncRun;
+    if (run.warmupStart === null) run.warmupStart = time;
+    if (time - run.warmupStart < SYNC_WARMUP_MS) {
+      renderFrame(time, started, run.warmupPrevious, syncOnly && run.warmupPrevious !== null, SYNC_TIME, syncOnly);
+      run.warmupPrevious = time;
+      return;
+    }
+    try {
+      if (syncDiagnostics === null) {
+        pipeline.timer?.poll(gpuSamples);
+        syncDiagnostics = diagnostics(performance.now());
+      }
+      if (!run.measureNext()) return;
+      syncResult = run.medians();
+    } catch (error) {
+      syncError = error.message;
+    }
+    run.dispose();
+    if (origin !== null) origin += performance.now() - run.pausedAt;
+    lastFrame = null;
+    syncRun = null;
+    updateOverlay();
+  }
+
+  function onFrame(time) {
+    animation = 0;
+    if (!pipeline || gl.isContextLost() || document.hidden) return;
+    const started = performance.now();
+    if (syncRun) {
+      stepSync(time, started);
+      animation = requestAnimationFrame(onFrame);
+      return;
+    }
+    if (origin === null) origin = time;
+    const elapsed = time - origin;
+    const insideWindow = !syncOnly && (!timedBench ||
+      (elapsed >= WARMUP_MS && elapsed < WARMUP_MS + BENCH_MS && lastFrame >= origin + WARMUP_MS));
+    renderFrame(time, started, lastFrame, insideWindow && lastFrame !== null, elapsed / 1000, !syncOnly && !benchDone);
+    lastFrame = time;
+
+    if (timedBench && !benchDone && elapsed >= WARMUP_MS + BENCH_MS) {
+      // Give the async ring time to resolve without letting a stalled driver hang the report.
+      const timer = pipeline.timer;
+      drainTimedOut = Boolean(timer?.pending) && elapsed >= WARMUP_MS + BENCH_MS + 750;
+      benchDone = !timer?.pending || drainTimedOut;
+      if (benchDone) {
+        startSync();
+        return;
+      }
+    }
+    animation = requestAnimationFrame(onFrame);
+  }
+
+  function stopAnimation() {
+    cancelAnimationFrame(animation);
+    animation = 0;
+  }
+
+  function startPipeline() {
+    stopAnimation();
+    pipeline = null;
+    resetMeasurements();
+    try {
+      gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false });
+      if (!gl) {
+        showStatus("WebGL2 недоступен. Откройте страницу в браузере с поддержкой WebGL2.");
+        return;
+      }
+      if (!scene) scene = createScene(options.seed, options.lights);
+      const notes = options.notes.slice();
+      pipeline = new Pipeline(gl, options, scene, notes);
+      const info = gl.getExtension("WEBGL_debug_renderer_info");
+      renderer = (gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || "Рендерер неизвестен")
+        .replace(/[|\r\n]/g, " ").trim();
+
+      settings = `dz=${options.dz} n=${options.n} fmt=${pipeline.format} amort=${options.amort}` +
+        ` jfa=${options.jfa} bounce=${options.bounce}`;
+      show(ui.renderer, renderer);
+      show(ui.settings, `RGBA${pipeline.byteFormat ? "8" : "16F"} · ${pipeline.screen.width}×${pipeline.screen.height}` +
+        ` · ${settings} · seed=${options.seed} lights=${options.lights} bench=${options.bench} k=${options.k}`);
+      show(ui.notes, notes.join(" "));
+      if (syncOnly) {
+        startSync();
+      } else {
+        updateOverlay();
+        if (!document.hidden) animation = requestAnimationFrame(onFrame);
+      }
+    } catch (error) {
+      pipeline = null;
+      showStatus(`Не удалось запустить рендер WebGL2. ${error.message}`);
+    }
+  }
+
+  canvas.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    stopAnimation();
+    pipeline = null;
+    resetMeasurements();
+    ui.metrics.hidden = true;
+    show(ui.frame, "");
+    showStatus("Контекст WebGL2 потерян. Ожидаем восстановления…");
+  });
+  canvas.addEventListener("webglcontextrestored", startPipeline);
+  document.addEventListener("visibilitychange", () => {
+    if (!pipeline) return;
+    if (document.hidden) {
+      stopAnimation();
+      if (syncRun) {
+        syncRun.restart();
+        if (syncOnly) {
+          syncDiagnostics = null;
+          clearAsyncSamples();
+        }
+      } else if (timedBench && !benchDone) {
+        resetMeasurements();
+      } else if (!timedBench && !syncOnly) {
+        clearAsyncSamples();
+        origin = null;
+        lastFrame = null;
+      }
+      return;
+    }
+    if (!animation) animation = requestAnimationFrame(onFrame);
+  });
+  ui.sync.addEventListener("click", startSync);
+  ui.copy.addEventListener("click", copyReport);
+  setInterval(updateOverlay, 250);
+  startPipeline();
+})();
+</script>
+</body>
+</html>
