@@ -53,8 +53,9 @@ import { CreditsOverlay } from "@ui/credits/credits-overlay";
 import { DemoScreen } from "@ui/demo-screen";
 import type { PythonConsole } from "@ui/console/python-console";
 import { ZoneHints } from "@ui/hints/zone-hints";
-import { ZoneHud } from "@ui/hud/zone-hud";
-import { GameMenu } from "@ui/menu/game-menu";
+import { fpsFromCadence } from "@ui/hud/performance-label";
+import { setHudShortcut, ZoneHud } from "@ui/hud/zone-hud";
+import { GameMenu, type GameFormat } from "@ui/menu/game-menu";
 import { SandboxHud } from "@ui/sandbox-hud";
 import { TitleScreen } from "@ui/title/title-screen";
 import { TouchControls } from "@ui/touch/touch-controls";
@@ -71,6 +72,7 @@ import creditsContent from "../content/credits.json";
 import palette from "../content/materials.json";
 import player from "../content/player.json";
 import { version } from "../package.json";
+import "@ui/theme.css";
 import "./demo.css";
 
 const zoneAssets = {
@@ -80,6 +82,7 @@ const zoneAssets = {
   zone4: [dawnManifest, dawnMaterials],
 } as const;
 const creditsDuration = 38 + creditsContent.testers.length * 1.5;
+const FIRE_COLOR_ACTIONS = [InputAction.color1, InputAction.color2, InputAction.color3, InputAction.color4] as const;
 
 function loadPlayableZone(id: PlayableZone): Promise<LoadedZone> {
   const [manifest, materials] = zoneAssets[id];
@@ -150,7 +153,7 @@ function mountPythonConsole(
 ) {
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "~ Python";
+  setHudShortcut(button, "Ё", "Python", "violet");
   button.setAttribute("aria-label", "~ Python (~ Консоль)");
   button.setAttribute("aria-controls", "python-console");
   button.setAttribute("aria-expanded", "false");
@@ -245,11 +248,13 @@ interface RadianceStartup {
   readonly touchMode: TouchMode;
   readonly startup: StartupGuard;
   readonly buildVersion: string;
+  readonly displayVersion: string;
   readonly buildId: string;
 }
 
 function startRadiance({
-  screen, context, params, zone, audio, title, route, session, syncSessionAudio, touchMode, startup, buildVersion, buildId,
+  screen, context, params, zone, audio, title, route, session, syncSessionAudio, touchMode, startup,
+  buildVersion, displayVersion, buildId,
 }: RadianceStartup): void {
   const { canvas } = screen;
   const rendererName = context.capabilities.renderer;
@@ -314,6 +319,7 @@ function startRadiance({
     QUALITY_STEPS[step], forceByte, metrics);
   step = presetStep(renderer.lightingPreset);
   forceByte = renderer.forcedByte;
+  let formatSelection: GameFormat = forceByte ? "rgba8" : "auto";
   if (game) game.probe = renderer;
   let sandboxStress = false;
   const setStress = (enabled: boolean): void => {
@@ -340,10 +346,17 @@ function startRadiance({
   canvas.addEventListener("pointerleave", clearCursor);
   window.addEventListener("blur", clearCursor);
   const navigation = new ZoneNavigation(loadPlayableZone, activateZone);
-  const menu = game && !recording ? new GameMenu(screen, toggleMenu, restartZone, chooseZone) : null;
-  const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game, menu?.settings);
-  const zoneHud = menu ? new ZoneHud(screen.stage, hud.panel, chooseZone) : null;
-  if (game) zoneHud?.setZone(game.zone.definition.id);
+  const menu = game && !params.has("bench") ? new GameMenu(screen, displayVersion, {
+    toggle: toggleMenu, restart: restartZone, chooseZone, choosePreset: setGamePreset, chooseFormat: setGameFormat,
+  }) : null;
+  const hud = menu ? null : new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
+  const zoneHud = menu ? new ZoneHud(screen.stage, chooseZone, chooseFireColor, toggleSound) : null;
+  const completedZones = new Set<PlayableZone>();
+  if (zoneHud && game) {
+    screen.controls.textContent = "";
+    zoneHud.setZone(parsePlayableZone(game.zone.definition.id), completedZones);
+    zoneHud.setBlocked(!!title?.visible);
+  }
   const hints = menu ? new ZoneHints(screen.stage) : null;
   const zoneAudio = game && audio ? new ZoneAudio(audio, renderer, game.zone.definition.id, seed,
     params.get("music") === "dawn") : null;
@@ -391,8 +404,8 @@ function startRadiance({
       }
       hasFrame = true;
       if (game?.progress.finished && !session.zoneFinished) updateSession("zone-finished");
-      hud.countFrame();
-      hints?.position(frame);
+      hud?.countFrame();
+      if (game && zoneHud) zoneHud.setColor(game.selectedColor);
       credits?.update(game?.credits, !consolePanel?.isOpen() && !xray.isOpen);
       if (touch) syncTouch();
       if (bench) {
@@ -434,13 +447,19 @@ function startRadiance({
   function updateGameHud(): void {
     if (!game || !zoneHud || !hints) return;
     const finished = game.progress.finished;
-    zoneHud.update(game.selectedColor, finished, game.time);
+    const id = parsePlayableZone(game.zone.definition.id);
+    if (finished && !completedZones.has(id)) {
+      completedZones.add(id);
+      zoneHud.setZone(id, completedZones);
+    }
+    zoneHud.setFinished(finished, game.time);
+    zoneHud.setMuted(zoneAudio?.isMuted ?? false);
+    if (touch) touch.setColor(game.selectedColor);
     const creditsActive = game.credits && game.credits.phase !== "waiting";
-    hints.update(game.hints, !finished && !creditsActive && overlaysAvailable());
-    hints.position(frame);
+    hints.update(game.hints, !finished && !creditsActive && overlaysAvailable(), touchMode.active);
   }
   const legacyBenchmark = legacySync
-    ? new SyncBenchmark(renderer, frame, loop, readInteger(params, "k", 20, 1, 100), hud.showBenchmark)
+    ? new SyncBenchmark(renderer, frame, loop, readInteger(params, "k", 20, 1, 100), hud!.showBenchmark)
     : null;
 
   const bounds = canvas.getBoundingClientRect();
@@ -477,8 +496,11 @@ function startRadiance({
     step = next;
     slowSince = undefined;
     forceByte = byte;
-    hud.format.value = byte ? "8" : "auto";
-    hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
+    if (hud) hud.format.value = byte ? "8" : "auto";
+    if (byte) formatSelection = "rgba8";
+    else if (formatSelection === "rgba8" || renderer.format !== "RGBA16F") formatSelection = "auto";
+    syncQualitySettings();
+    syncFormatSettings();
     scheduler.setPotatoCap(step === 4);
     resize();
     metrics.resetCadence();
@@ -542,7 +564,7 @@ function startRadiance({
     };
     published = true;
     window.__SVETOCH_BENCH__ = report;
-    console.info(hud.showReport(report));
+    console.info(hud!.showReport(report));
     renderer.render(frame);
   };
 
@@ -595,8 +617,9 @@ function startRadiance({
   const refresh = () => {
     if (startup.failed || !session.tabVisible) return;
     if (session.calibration && hasFrame && !prepared) prepare();
-    if (session.render && hasFrame && prepared && title && session.awaitingStart) {
+    if (session.render && hasFrame && prepared && title && session.awaitingStart && !navigation.loading) {
       title.dismiss();
+      zoneHud?.setBlocked(false);
       updateSession("title-dismissed");
       canvas.focus({ preventScroll: true });
     }
@@ -618,7 +641,13 @@ function startRadiance({
         samples: calibrationSamples,
       }, applyAdaptiveStep);
     }
-    hud.refresh(now, renderer.format, scene.selectedColor, xrayState.bounce);
+    hud?.refresh(now, renderer.format, scene.selectedColor, xrayState.bounce);
+    const fps = fpsFromCadence(snapshot?.frameP50 ?? null);
+    zoneHud?.setPerformance(now, QUALITY_STEPS[step], renderer.format, fps);
+    if (title?.visible) {
+      if (prepared) title.setQuality(QUALITY_STEPS[step], fps);
+      else title.setCalibrating();
+    }
     updateGameHud();
     if (xray.isOpen && snapshot) {
       const canMeasure = session.render && hasFrame && (!legacyBenchmark || legacyBenchmark.complete) && (!recording || published);
@@ -627,7 +656,7 @@ function startRadiance({
     }
   };
 
-  const xray = new XRayPanel(screen, zoneHud?.panel ?? hud.panel, xrayState,
+  const xray = new XRayPanel(screen, zoneHud?.panel ?? hud!.panel, xrayState,
     { version: buildVersion, browser, renderer: rendererName },
     () => {
       updateSession(xray.isOpen ? "xray-opened" : "xray-closed");
@@ -638,13 +667,27 @@ function startRadiance({
       measureXRay();
       refresh();
     }, () => overlaysAvailable() && !(consolePanel?.isOpen() ?? false), measureStress);
+  const xrayToggle = zoneHud?.panel.querySelector<HTMLButtonElement>('button[aria-controls="xray-timing"]');
+  if (xrayToggle) {
+    setHudShortcut(xrayToggle, "F1", "Рентген", "cyan");
+    xrayToggle.setAttribute("aria-label", "F1 Рентген");
+  }
 
   function setMenuOpen(open: boolean): void {
-    if (!menu) return;
-    menu.show(open);
+    if (!menu || !game) return;
+    const fromTitle = !!title?.visible;
+    const wasOpen = menu.isOpen;
+    if (open) {
+      menu.setRoute(parsePlayableZone(game.zone.definition.id), completedZones, game.time);
+      menu.mute.checked = zoneAudio?.isMuted ?? false;
+    }
+    if (fromTitle && open) title!.setPickerOpen(true);
+    canvas.inert = fromTitle || open;
+    zoneHud?.setBlocked(fromTitle || open);
+    menu.show(open, fromTitle);
     updateSession(open ? "menu-opened" : "menu-closed");
-    if (open) menu.mute.checked = zoneAudio?.isMuted ?? false;
-    else canvas.focus({ preventScroll: true });
+    if (!open && fromTitle && wasOpen) title!.setPickerOpen(false);
+    if (!open && !fromTitle) canvas.focus({ preventScroll: true });
     updateGameHud();
   }
 
@@ -674,7 +717,7 @@ function startRadiance({
     consolePanel?.setGame(game);
     xrayState.invalidateSync();
     xray.resetMeasurements();
-    zoneHud?.setZone(zone.definition.id);
+    zoneHud?.setZone(parsePlayableZone(zone.definition.id), completedZones);
     credits?.update(game.credits);
     exposeZone(game);
   }
@@ -699,7 +742,8 @@ function startRadiance({
 
   function chooseZone(id: PlayableZone): void {
     if (game?.zone.definition.id === id && !navigation.loading) {
-      restartZone();
+      if (title?.visible) setMenuOpen(false);
+      else restartZone();
       return;
     }
     updateSession("zone-loading");
@@ -721,8 +765,9 @@ function startRadiance({
   }
 
   function toggleMenu(): void {
-    if (title?.visible) return;
-    if (consolePanel?.isOpen()) consolePanel.close();
+    if (title?.visible) {
+      if (menu?.isOpen) setMenuOpen(false);
+    } else if (consolePanel?.isOpen()) consolePanel.close();
     else if (xray.isOpen) xray.close();
     else if (game?.credits?.phase === "rolling") skipCredits();
     else if (menu) setMenuOpen(!menu.isOpen);
@@ -735,7 +780,51 @@ function startRadiance({
       deferredPreset = null;
       legacyBenchmark?.restart();
     }
-    hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
+    syncQualitySettings();
+  }
+
+  function syncQualitySettings(): void {
+    hud?.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
+    menu?.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
+  }
+
+  function setGamePreset(preset: LightingPreset | "auto"): void {
+    if (preset !== "auto") {
+      setManualPreset(preset);
+    } else if (!session.autoQuality) {
+      updateSession("quality-auto");
+      selectAtStartup = true;
+      prepared = false;
+      title?.setCalibrating();
+      syncQualitySettings();
+    }
+  }
+
+  function syncFormatSettings(): void {
+    const { colorBufferFloat, colorBufferHalfFloat } = context.capabilities;
+    menu?.setFormat(formatSelection, renderer.format, !!(colorBufferFloat || colorBufferHalfFloat));
+  }
+
+  function setGameFormat(format: GameFormat): void {
+    if (applyStep(step, format === "rgba8") && (format !== "rgba16f" || renderer.format === "RGBA16F")) {
+      formatSelection = format;
+    }
+    syncFormatSettings();
+  }
+
+  function chooseFireColor(index: number): void {
+    if (!touchInput || !session.gameInput || session.zoneFinished) return;
+    touchInput.press(-1, FIRE_COLOR_ACTIONS[index]);
+    touchInput.release(-1);
+    canvas.focus({ preventScroll: true });
+  }
+
+  function toggleSound(event: MouseEvent): void {
+    if (!zoneAudio || !overlaysAvailable()) return;
+    zoneAudio.toggleMute();
+    if (event.isTrusted && !zoneAudio.isMuted) audio?.start();
+    zoneHud?.setMuted(zoneAudio.isMuted);
+    canvas.focus({ preventScroll: true });
   }
 
   let pendingPreset: LightingPreset | undefined;
@@ -806,6 +895,7 @@ function startRadiance({
           touch = new TouchControls(screen.stage, touchInput, (event) => { if (event.isTrusted) audio?.start(); });
         }
         syncTouch();
+        updateGameHud();
       };
       touchMode.onChange = syncTouchMode;
       syncTouchMode(touchMode.active);
@@ -815,11 +905,13 @@ function startRadiance({
       zoneHud.panel.addEventListener("contextmenu", preventTouchMenu);
     }
     menu.mountToggle(zoneHud.panel);
-    zoneHud.addSeparators();
-    menu.mute.addEventListener("change", () => zoneAudio?.setMuted(menu.mute.checked));
+    menu.mute.addEventListener("change", () => {
+      zoneAudio?.setMuted(menu.mute.checked);
+      zoneHud.setMuted(menu.mute.checked);
+    });
     menu.volume.addEventListener("input", () => zoneAudio?.setVolume(menu.volume.valueAsNumber / 100));
     window.addEventListener("keydown", (event) => {
-      if (event.isComposing || event.defaultPrevented || title?.visible) return;
+      if (event.isComposing || event.defaultPrevented || (title?.visible && !menu.isOpen)) return;
       const action = actionForCode(event.code);
       if (event.code === "Tab" && document.activeElement === canvas && overlaysAvailable()
           && game?.credits && game.credits.phase !== "waiting") {
@@ -837,27 +929,24 @@ function startRadiance({
         event.preventDefault();
         zoneAudio.toggleMute();
         menu.mute.checked = zoneAudio.isMuted;
+        zoneHud.setMuted(zoneAudio.isMuted);
       }
     }, true);
   }
 
-  hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
-  hud.preset.addEventListener("change", () => {
+  syncQualitySettings();
+  syncFormatSettings();
+  hud?.preset.addEventListener("change", () => {
     const next = parsePreset(hud.preset.value);
-    if (menu && hud.preset.value === "auto" && !session.autoQuality) {
-      updateSession("quality-auto");
-      selectAtStartup = true;
-      prepared = false;
-    } else if (next) setManualPreset(next);
-    hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
-    if (!menu?.isOpen) canvas.focus({ preventScroll: true });
+    if (next) setManualPreset(next);
+    canvas.focus({ preventScroll: true });
   });
-  hud.format.addEventListener("change", () => {
+  hud?.format.addEventListener("change", () => {
     if (applyStep(step, hud.format.value === "8")) legacyBenchmark?.restart();
     hud.format.value = forceByte ? "8" : "auto";
-    if (!menu?.isOpen) canvas.focus({ preventScroll: true });
+    canvas.focus({ preventScroll: true });
   });
-  hud.material.addEventListener("change", () => {
+  hud?.material.addEventListener("change", () => {
     if (sandbox) sandbox.selectedMaterial = Number(hud.material.value);
     canvas.focus({ preventScroll: true });
   });
@@ -888,6 +977,7 @@ function startRadiance({
     updateSession(rendererEvent(state, context.failureSource));
     if (state === "failed") {
       title?.dismiss();
+      zoneHud?.setBlocked(!!menu?.isOpen);
       updateSession("title-dismissed");
     }
     screen.onStateChange(state);
@@ -907,6 +997,7 @@ function startRadiance({
         adoptQuality(presetStep(renderer.lightingPreset), renderer.forcedByte);
         quality.reset(step, clock.now());
       }
+      syncFormatSettings();
       if (!legacySync && !bench?.started && !hasFrame) prepared = false;
     }
     if (legacyBenchmark) legacyBenchmark.setAvailable(session.render);
@@ -915,6 +1006,7 @@ function startRadiance({
     refresh();
   });
   window.setInterval(refresh, 250);
+  if (menu) title?.bindZonePicker(() => { if (!menu.isOpen) setMenuOpen(true); });
 }
 
 function rendererEvent(state: RendererState, failure: GlContext["failureSource"]): SessionEvent {
@@ -996,6 +1088,7 @@ class StartupGuard {
 function initialize(startup: StartupGuard): void {
   const build = window.__SVETOCH_BUILD__;
   const buildVersion = build?.version ?? version;
+  const displayVersion = formatVersion(buildVersion) + (build?.commit ? ` · ${build.commit.slice(0, 7)}` : "");
   const buildId = benchmarkBuildId(buildVersion, build);
   const params = new URLSearchParams(window.location.search);
   // Keep the existing sprite-renderer recovery probe and expose GI recovery via ?sandbox&lose=1.
@@ -1003,6 +1096,13 @@ function initialize(startup: StartupGuard): void {
   const sandbox = params.has("sandbox");
   const screen = new DemoScreen(formatVersion(buildVersion), core ? "core" : sandbox ? "sandbox" : "zone");
   const hasZone = !core && !sandbox;
+  if (hasZone && !params.has("bench")) {
+    screen.main.classList.add("game-screen");
+    screen.main.querySelector("header")?.remove();
+    screen.controls.classList.add("game-message", "sv-glass");
+    screen.controls.setAttribute("aria-live", "polite");
+    screen.stage.append(screen.controls);
+  }
   const touchMode = new TouchMode();
   const updateLayout = (active: boolean): void => { screen.main.classList.toggle("touch-device", active); };
   touchMode.onChange = updateLayout;
@@ -1018,7 +1118,7 @@ function initialize(startup: StartupGuard): void {
   const session = new GameSession();
   if (document.hidden) session.handle("tab-hidden");
   const title = audio && !params.has("bench") && params.get("lose") !== "1" && params.get("skipintro") !== "1"
-    ? new TitleScreen(screen, formatVersion(buildVersion), () => {
+    ? new TitleScreen(screen, displayVersion, () => {
       session.handle("start-requested");
       syncSessionAudio();
       audio.start(true);
@@ -1057,7 +1157,7 @@ function initialize(startup: StartupGuard): void {
       loadingZone = false;
       if (core) startCore(screen, context, startup);
       else startRadiance({ screen, context, params, zone, audio, title, route, session, syncSessionAudio,
-        touchMode, startup, buildVersion, buildId });
+        touchMode, startup, buildVersion, displayVersion, buildId });
       if (!title?.visible && context.canRender) screen.canvas.focus({ preventScroll: true });
       if (params.get("lose") === "1") context.debugLoseContext();
     } catch (error) {

@@ -1,6 +1,29 @@
 import type { HintKind, ZoneDefinition } from "@domain/game/zone";
 import { overlaps } from "@domain/game/zone-progress";
 
+type HintPart = string | { readonly key: string };
+type HintCopy = Record<HintKind, readonly HintPart[]>;
+
+const KEYBOARD_HINTS: HintCopy = {
+  throw: [{ key: "ЛКМ" }, " или ", { key: "F" }, " — бросить огонь"],
+  color: [{ key: "1–4" }, " или ", { key: "колесо" }, " — цвет огня"],
+  jump: [{ key: "Пробел" }, " — прыжок. Удерживайте для высокого прыжка."],
+  crystal: [{ key: "E" }, " — зажечь кристалл"],
+  lever: [{ key: "E" }, " — рычаг"],
+  action: [{ key: "E" }, " — выйти из пещеры"],
+};
+
+const TOUCH_HINTS: HintCopy = {
+  ...KEYBOARD_HINTS,
+  throw: ["Коснитесь сцены — бросить огонь"],
+  color: ["Кнопка ", { key: "Цвет" }, " — сменить цвет огня"],
+  jump: ["Кнопка ", { key: "Прыжок" }, ". Удерживайте для высокого прыжка."],
+};
+
+export function hintText(kind: HintKind, touch: boolean): readonly HintPart[] {
+  return (touch ? TOUCH_HINTS : KEYBOARD_HINTS)[kind];
+}
+
 export const HintEvent = {
   move: 1,
   throw: 2,

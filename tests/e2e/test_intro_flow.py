@@ -1,4 +1,3 @@
-from time import perf_counter
 
 import pytest
 from playwright.sync_api import expect
@@ -17,18 +16,25 @@ def test_cold_title_is_ready_before_two_seconds_and_cave_warms_behind_it(demo_ur
             audio_modules.append(request.url)
 
     page.on("request", observe_audio_module)
-    started = perf_counter()
+    # The page records when the start button first becomes usable. Right after the first frame the
+    # synchronous WebGL setup blocks the main thread (seconds under SwiftShader), so polling from
+    # Playwright cannot observe the short window in which the title is already painted.
+    page.add_init_script("""
+        window.__titleReadyAt = null;
+        const check = () => {
+            const button = document.querySelector('.intro-welcome button[aria-label="Начать"]');
+            if (window.__titleReadyAt === null && button && !button.disabled
+                && button.getBoundingClientRect().height > 0 && getComputedStyle(button).visibility === 'visible') {
+                window.__titleReadyAt = performance.now();
+            }
+        };
+        new MutationObserver(check).observe(document, { subtree: true, childList: true, attributes: true });
+        const frame = () => { check(); if (window.__titleReadyAt === null) requestAnimationFrame(frame); };
+        requestAnimationFrame(frame);
+    """)
     page.goto(demo_url, wait_until="commit", timeout=2_000)
-    page.wait_for_function(
-        """() => {
-            const button = document.querySelector('.intro-welcome button');
-            return button?.textContent === 'Начать' && !button.disabled
-                && button.getBoundingClientRect().height > 0 && getComputedStyle(button).visibility === 'visible';
-        }""",
-        polling=10,
-        timeout=2_000,
-    )
-    assert perf_counter() - started <= 2
+    page.wait_for_function("window.__titleReadyAt !== null", timeout=45_000)
+    assert page.evaluate("window.__titleReadyAt") <= 2_000
 
     title = page.get_by_role("region", name="Светоч", exact=True)
     start = title.get_by_role("button", name="Начать", exact=True)
@@ -104,7 +110,7 @@ def test_menu_pauses_resumes_and_restarts_the_game(demo_url, gi_page):
     expect(menu.get_by_role("button", name="II. Кристальный грот", exact=True)).to_be_enabled()
     expect(menu.get_by_role("button", name="III. Лавовая кузня", exact=True)).to_be_enabled()
     expect(menu.get_by_role("button", name="IV. Рассвет", exact=True)).to_be_enabled()
-    expect(menu.get_by_role("combobox", name="Пресет", exact=False)).to_have_value("potato")
+    expect(menu.get_by_role("group", name="Пресет").get_by_role("radio", name="Potato")).to_be_checked()
     mute = menu.get_by_role("checkbox", name="Выключить звук (M)")
     expect(mute).to_be_checked()
     mute.uncheck()

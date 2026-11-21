@@ -1,50 +1,226 @@
-.zone-hud {
+.zone-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.zone-overlay button { pointer-events: auto; }
+.intro-active .zone-overlay { display: none; }
+
+.hud-zone {
+  position: absolute;
+  top: var(--game-top);
+  left: var(--game-left);
   display: flex;
   align-items: center;
-  gap: 0.2rem;
+  gap: 0.85rem;
+  padding: 0.6rem 1.05rem 0.6rem 0.6rem;
+  border-radius: 16px;
+  background: var(--sv-surface-strong);
 }
 
-.zone-hud button {
-  padding: 0.35rem 0.4rem;
-  border: 1px solid transparent;
-  border-radius: 0.25rem;
-  background: transparent;
-  color: #c8deeb;
-  font: inherit;
+.hud-zone-roman {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  border: 1px solid #ffb86b66;
+  border-radius: 12px;
+  background: #ffb86b29;
+  color: var(--sv-amber-soft);
+  font: 600 1.5rem / 1 var(--sv-font-display);
+}
+
+.hud-zone h2 {
+  margin: 0;
+  color: var(--sv-text);
+  font: 600 1.3rem / 1 var(--sv-font-display);
+}
+
+.hud-route { display: flex; gap: 4px; margin-top: 0.4rem; }
+.hud-route > span { width: clamp(1rem, 2.4cqw, 2.125rem); height: 4px; border-radius: 2px; background: #eef2f829; }
+.hud-route [data-state="done"] { background: var(--sv-amber-soft); }
+.hud-route [data-state="current"] { background: var(--sv-amber); box-shadow: 0 0 8px var(--sv-amber-glow); }
+.hud-zone-goal { margin-inline-start: 0.5rem; color: var(--sv-muted); font-size: 0.8125rem; }
+
+.hud-performance {
+  position: absolute;
+  top: var(--game-top);
+  right: var(--game-right);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 2.5rem;
+  padding-inline: 0.85rem;
+  border-color: #7fe6f246;
+  border-radius: 12px;
+  color: var(--sv-text);
+  font: 500 0.8125rem / 1 var(--sv-font-mono);
+  white-space: nowrap;
+}
+
+.hud-performance::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sv-cyan);
+  box-shadow: 0 0 10px var(--sv-cyan);
+  content: "";
+}
+
+.hud-dock {
+  --swatch-size: clamp(2.75rem, 4.5cqw, 4rem);
+  position: absolute;
+  bottom: var(--game-bottom);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  gap: clamp(0.35rem, 0.7cqw, 0.625rem);
+  padding: clamp(0.35rem, 0.7cqw, 0.625rem);
+  border-color: var(--sv-border-soft);
+  border-radius: var(--sv-radius-lg);
+}
+
+.fire-swatch {
+  --fire-core: #fff1d6;
+  --fire-hue: var(--sv-amber);
+  --fire-edge: #c96a2c;
+  position: relative;
+  min-width: 0;
+  border: 1px solid #eef2f853;
+  border-radius: var(--sv-radius);
+  background: radial-gradient(circle at 50% 40%, var(--fire-core) 8%, var(--fire-hue) 42%, var(--fire-edge));
+}
+
+.hud-dock button {
+  width: var(--swatch-size);
+  height: var(--swatch-size);
+  cursor: pointer;
+}
+
+.fire-swatch[data-color="1"] { --fire-core: #e9fdff; --fire-hue: var(--sv-cyan); --fire-edge: #2b8ea3; }
+.fire-swatch[data-color="2"] { --fire-core: #ffe1dc; --fire-hue: var(--sv-red); --fire-edge: #a8322a; }
+.fire-swatch[data-color="3"] { --fire-core: #f1e7ff; --fire-hue: var(--sv-violet); --fire-edge: #6a45b8; }
+
+.fire-swatch[aria-pressed="true"] {
+  border: 2px solid var(--sv-title);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--fire-hue) 70%, transparent);
+}
+
+.fire-swatch > span {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--sv-night);
+  color: var(--sv-text);
+  font: 600 0.6875rem / 1.1 var(--sv-font-mono);
+}
+
+.zone-hud {
+  position: absolute;
+  left: var(--game-left);
+  bottom: var(--game-bottom);
+  display: flex;
+  gap: 0.5rem;
+}
+
+.hud-shortcut,
+.hud-sound {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3rem;
+  height: 3rem;
+  gap: 0.55rem;
+  padding-inline: 0.6rem;
+  border-color: #eef2f83d;
+  border-radius: 12px;
+  color: var(--sv-text);
+  font: 600 0.875rem / 1 var(--sv-font-ui);
   white-space: nowrap;
   cursor: pointer;
+  touch-action: manipulation;
 }
 
-.zone-hud button:hover,
-.zone-hud button[aria-expanded="true"] {
-  border-color: #466174;
-  background: #172b3a;
+.hud-shortcut--cyan { border-color: #7fe6f259; }
+.hud-shortcut--violet { border-color: #b98cff59; }
+.hud-shortcut:hover, .hud-shortcut[aria-expanded="true"], .hud-sound:hover { background: #233047; }
+.hud-menu-icon, .hud-sound-cross { display: none; }
+
+.hud-sound {
+  position: absolute;
+  right: var(--game-right);
+  bottom: var(--game-bottom);
 }
 
-.zone-hud-separator { color: #8796a7; }
+.hud-sound[aria-pressed="true"] .hud-sound-cross { display: inline; }
+.hud-sound[aria-pressed="true"] .hud-sound-waves { display: none; }
 
-.intro-active .zone-hud,
-.intro-active .zone-color { visibility: hidden; }
-
-.zone-color { font-variant-numeric: tabular-nums; }
-
-.zone-finish button {
-  pointer-events: auto;
-  margin-top: 0.75rem;
-  padding: 0.45rem 0.65rem;
-  border: 1px solid #b78854;
-  border-radius: 0.25rem;
-  background: #1b2c3d;
-  color: #ffdfb3;
-  font: inherit;
-  cursor: pointer;
+.game-screen .zone-finish {
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  box-sizing: border-box;
+  border-radius: var(--sv-radius-lg);
+  background: var(--sv-surface-strong);
+  color: var(--sv-text);
 }
 
-.zone-finish button:hover { background: #29435a; }
+.zone-finish[hidden], .zone-finish button[hidden] { display: none; }
+.zone-finish h2 { color: var(--sv-title); font: 600 2.25rem / 1 var(--sv-font-display); }
+.zone-finish button { margin-top: 0.75rem; }
 
-.touch-device .zone-hud button,
-.touch-device .zone-finish button {
+@container (max-width: 53rem) {
+  .zone-hud { gap: 0.35rem; }
+  .hud-shortcut > span { display: none; }
+  .hud-shortcut { min-width: 44px; }
+}
+
+@container (max-width: 36rem) {
+  .hud-zone { gap: 0.4rem; padding: 0.3rem 0.5rem 0.3rem 0.3rem; }
+  .hud-zone-roman { width: 1.65rem; height: 1.65rem; font-size: 1rem; }
+  .hud-zone h2 { font-size: 1rem; }
+  .hud-zone-goal { display: none; }
+  .hud-performance { font-size: 0.6875rem; padding-inline: 0.5rem; }
+  .game-screen:not(.touch-device) .zone-hud { bottom: calc(var(--game-bottom) + 3.75rem); }
+}
+
+.touch-device .hud-zone {
+  gap: 0.5rem;
+  padding: 0.25rem 0.65rem 0.25rem 0.35rem;
+}
+
+.touch-device .hud-zone-roman { width: 1.625rem; height: 1.625rem; border-radius: 8px; font-size: 1rem; }
+.touch-device .hud-zone h2 { font-size: 1rem; }
+.touch-device .hud-zone-goal, .touch-device .hud-dock, .touch-device .hud-sound { display: none; }
+.touch-device .hud-route { margin-top: 0.2rem; }
+.touch-device .hud-route > span { height: 3px; width: 0.75rem; }
+
+.touch-device .zone-hud {
+  inset: var(--game-top) var(--game-right) auto auto;
+  gap: 6px;
+}
+
+.touch-device .hud-shortcut {
+  width: 44px;
   min-width: 44px;
-  min-height: 44px;
-  touch-action: none;
+  height: 44px;
+  padding: 0;
 }
+
+.touch-device .hud-shortcut > span,
+.touch-device .hud-shortcut--menu kbd { display: none; }
+.touch-device .hud-shortcut .sv-key { border: 0; background: none; }
+.touch-device .hud-menu-icon { display: block; }
+
+.touch-device .hud-performance {
+  top: calc(var(--game-top) + 50px);
+  min-height: 1.6rem;
+  padding-inline: 0.5rem;
+  font-size: 0.625rem;
+  background: var(--sv-surface-strong);
+}
+
+.touch-device .hud-performance::before { width: 5px; height: 5px; }

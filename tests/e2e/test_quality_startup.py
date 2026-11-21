@@ -9,8 +9,8 @@ def test_query_forces_low_and_limits_backbuffer(demo_url):
         browser = playwright.chromium.launch(args=WEBGL_ARGS)
         page = browser.new_page(viewport={"width": 1100, "height": 760}, device_scale_factor=3)
         page.goto(f"{demo_url}?q=low&preset=medium&skipintro=1")
-        preset = page.get_by_label("Пресет")
-        expect(preset).to_have_value("low")
+        preset = page.locator('#game-menu fieldset[aria-label="Пресет"]')
+        expect(preset.locator('input[value="low"]')).to_be_checked()
         expect(preset).to_have_attribute("data-step", "2")
         page.wait_for_function("document.querySelector('.render-stats').textContent.includes('RGBA')")
         width, height, css_width = page.locator("canvas").evaluate(

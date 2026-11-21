@@ -62,7 +62,7 @@ canvas[hidden] { display: none; }
   line-height: 1.5;
 }
 
-[role="status"] {
+.stage > p[role="status"]:not(.webgl-unavailable) {
   position: absolute;
   inset: auto 0 0;
   margin: 0;
@@ -152,7 +152,7 @@ canvas[hidden] { display: none; }
 .zone-finish h2 { margin: 0; }
 .zone-finish p { margin: 0.5rem 0 0; }
 
-body:has(> .touch-device) {
+body:has(> .touch-device:not(.game-screen)) {
   min-height: 100dvh;
   padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right))
     max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
@@ -165,10 +165,96 @@ body:has(> .touch-device) {
 .touch-device .zone-finish { max-width: calc(100% - 1rem); box-sizing: border-box; }
 
 @media (orientation: landscape) {
-  .touch-device:not(:fullscreen) {
+  .touch-device:not(.game-screen, :fullscreen) {
     width: min(100%, 60rem, max(16rem, calc((100dvh - 6.5rem - env(safe-area-inset-top)
       - env(safe-area-inset-bottom)) * 16 / 9)));
   }
+}
+
+body:has(> .game-screen),
+.game-screen {
+  height: 100dvh;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--sv-night);
+}
+
+.game-screen {
+  display: grid;
+  width: 100%;
+  place-items: center;
+  color: var(--sv-text);
+  font-family: var(--sv-font-ui);
+}
+
+.game-screen[hidden] { display: none; }
+
+.game-screen .stage {
+  --game-inset: clamp(0.6rem, 2.22cqw, 2rem);
+  --game-top: max(var(--game-inset), env(safe-area-inset-top));
+  --game-right: max(var(--game-inset), env(safe-area-inset-right));
+  --game-bottom: max(var(--game-inset), env(safe-area-inset-bottom));
+  --game-left: max(var(--game-inset), env(safe-area-inset-left));
+  width: min(100%, calc(100dvh * 16 / 9));
+  aspect-ratio: 16 / 9;
+  border: 0;
+  overflow: clip;
+  isolation: isolate;
+  container-type: inline-size;
+}
+
+/* The game canvas fills the screen and holds focus during normal play, so a ring around the whole
+   scene is noise. The HUD and the scene itself show that the game is active. */
+.game-screen .stage > canvas:focus-visible { outline: none; }
+.game-screen .stage > p[role="status"] { z-index: 4; }
+
+.game-screen .webgl-unavailable {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: min(28rem, 85%);
+  margin: 0;
+  translate: -50% -50%;
+}
+
+.game-screen .game-message {
+  position: absolute;
+  z-index: 4;
+  inset: auto var(--game-right) var(--game-bottom) auto;
+  max-width: calc(100% - var(--game-left) - var(--game-right));
+  margin: 0;
+  padding: 0.65rem 0.9rem;
+  background: var(--sv-surface-strong);
+  color: var(--sv-text);
+  pointer-events: none;
+}
+
+.touch-device.game-screen .stage {
+  --game-inset: clamp(0.6rem, 1.8cqw, 1rem);
+  --game-left: max(var(--game-inset), calc(env(safe-area-inset-left) + 0.35rem));
+  --game-right: max(var(--game-inset), calc(env(safe-area-inset-right) + 0.35rem));
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.touch-device.game-screen .stage > canvas {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+}
+
+@media (orientation: landscape) {
+  .touch-device.game-screen .stage > canvas {
+    bottom: 0;
+    left: 0;
+    width: max(100%, calc(100dvh * 16 / 9));
+    translate: none;
+  }
+}
+
+@media (orientation: portrait) {
+  .touch-device.game-screen .stage > canvas { top: 50%; translate: -50% -50%; }
 }
 
 .startup-failure {

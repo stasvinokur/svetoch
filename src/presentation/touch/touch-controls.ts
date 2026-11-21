@@ -10,7 +10,9 @@ interface TouchControlInput {
 
 export class TouchControls {
   private readonly root = document.createElement("div");
+  private readonly color = document.createElement("button");
   private readonly warning = document.createElement("div");
+  private shownColor = 0;
   private warned = false;
 
   constructor(stage: HTMLElement, private readonly input: TouchControlInput, onGesture: (event: Event) => void) {
@@ -19,16 +21,19 @@ export class TouchControls {
     this.root.setAttribute("role", "group");
     this.root.setAttribute("aria-label", "Сенсорное управление");
     const walk = document.createElement("div");
-    walk.className = "touch-buttons";
+    walk.className = "touch-buttons touch-walk";
     walk.append(this.action("←", InputAction.moveLeft), this.action("→", InputAction.moveRight));
     const actions = document.createElement("div");
-    actions.className = "touch-buttons";
-    const color = document.createElement("button");
-    color.type = "button";
-    color.textContent = "Цвет";
-    color.addEventListener("pointerdown", (event) => event.preventDefault());
-    color.addEventListener("click", () => this.input.cycleColor());
-    actions.append(color, this.action("E", InputAction.interact), this.action("Прыжок", InputAction.jump));
+    actions.className = "touch-buttons touch-actions";
+    this.color.type = "button";
+    this.color.className = "fire-swatch touch-color";
+    this.color.setAttribute("aria-label", "Цвет");
+    this.color.dataset.color = "0";
+    this.color.addEventListener("pointerdown", (event) => event.preventDefault());
+    this.color.addEventListener("click", () => this.input.cycleColor());
+    const jump = this.action("Прыжок", InputAction.jump);
+    jump.className = "sv-button sv-button--primary touch-jump";
+    actions.append(this.color, this.action("E", InputAction.interact), jump);
     this.root.append(walk, actions);
     this.root.addEventListener("pointerup", onGesture);
     this.root.addEventListener("contextmenu", (event) => event.preventDefault());
@@ -53,6 +58,12 @@ export class TouchControls {
     if (visible === !this.root.hidden) return;
     this.root.hidden = !visible;
     if (!visible) this.input.clear();
+  }
+
+  setColor(color: number): void {
+    if (color === this.shownColor) return;
+    this.shownColor = color;
+    this.color.dataset.color = String(color);
   }
 
   warnSlow(): void {

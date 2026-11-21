@@ -1,6 +1,21 @@
 import { expect, test } from "vitest";
-import { HintEvent, HintPolicy } from "@app/game/hint-policy";
+import { HintEvent, HintPolicy, hintText } from "@app/game/hint-policy";
 import type { HintKind, ZoneDefinition } from "@domain/game/zone";
+
+test("the same hint describes the control available in each input mode", () => {
+  const plain = (kind: HintKind, touch: boolean): string => hintText(kind, touch)
+    .map(part => typeof part === "string" ? part : part.key).join("");
+  expect(plain("throw", false)).toBe("ЛКМ или F — бросить огонь");
+  expect(plain("throw", true)).toBe("Коснитесь сцены — бросить огонь");
+  expect(plain("color", false)).toBe("1–4 или колесо — цвет огня");
+  expect(plain("color", true)).toBe("Кнопка Цвет — сменить цвет огня");
+  expect(plain("jump", false)).toContain("Пробел");
+  expect(plain("jump", true)).toContain("Кнопка Прыжок");
+  for (const kind of ["action", "crystal", "lever"] as const) {
+    expect(hintText(kind, false)[0]).toEqual({ key: "E" });
+    expect(hintText(kind, true)).toEqual(hintText(kind, false));
+  }
+});
 
 const hints: ZoneDefinition["hints"] = [
   { kind: "throw", x: 0, y: 0, width: 16, height: 12 },

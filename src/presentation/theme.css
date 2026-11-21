@@ -1,0 +1,164 @@
+@font-face {
+  font-family: "Cormorant Garamond";
+  src: url("../../assets/fonts/cormorant-garamond-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
+  font-family: "Cormorant Garamond";
+  src: url("../../assets/fonts/cormorant-garamond-cyrillic-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+
+@font-face {
+  font-family: Inter;
+  src: url("../../assets/fonts/inter-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
+  font-family: Inter;
+  src: url("../../assets/fonts/inter-cyrillic-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../../assets/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../../assets/fonts/jetbrains-mono-cyrillic-wght-normal.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+
+:root {
+  --sv-night: #070b14;
+  --sv-surface: rgba(11, 16, 29, 0.72);
+  --sv-surface-strong: rgba(11, 16, 29, 0.9);
+  --sv-border: rgba(255, 206, 150, 0.16);
+  --sv-border-soft: rgba(238, 242, 248, 0.12);
+  --sv-text: #eef2f8;
+  --sv-muted: #a9b4c8;
+  --sv-title: #ffe4bd;
+  --sv-amber: #ffb86b;
+  --sv-amber-soft: #ffd9a8;
+  --sv-amber-glow: rgba(255, 170, 90, 0.45);
+  --sv-cyan: #7fe6f2;
+  --sv-cyan-soft: #bff5fb;
+  --sv-violet: #b98cff;
+  --sv-violet-soft: #dccbff;
+  --sv-red: #ff6a5a;
+  --sv-on-amber: #1b1207;
+  --sv-radius: 14px;
+  --sv-radius-lg: 20px;
+  --sv-font-display: "Cormorant Garamond", Georgia, serif;
+  --sv-font-ui: Inter, system-ui, sans-serif;
+  --sv-font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+.sv-glass {
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius);
+  background: var(--sv-surface);
+  backdrop-filter: blur(12px);
+}
+
+.sv-key {
+  display: inline-flex;
+  min-width: 1.65rem;
+  min-height: 1.65rem;
+  padding: 0 0.45rem;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--sv-key-border, #eef2f83d);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: var(--sv-key-background, #ffffff0f);
+  color: var(--sv-key-text, var(--sv-text));
+  font: 500 0.78rem / 1 var(--sv-font-mono);
+  white-space: nowrap;
+}
+
+.sv-key--amber {
+  --sv-key-text: var(--sv-amber-soft);
+  --sv-key-border: #ffb86b80;
+  --sv-key-background: #ffb86b1f;
+}
+
+.sv-key--cyan {
+  --sv-key-text: var(--sv-cyan-soft);
+  --sv-key-border: #7fe6f273;
+  --sv-key-background: #7fe6f21a;
+}
+
+.sv-key--violet {
+  --sv-key-text: var(--sv-violet-soft);
+  --sv-key-border: #b98cff73;
+  --sv-key-background: #b98cff1a;
+}
+
+.sv-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--sv-radius);
+  font: 600 1rem / 1.2 var(--sv-font-ui);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.sv-button--primary {
+  background: var(--sv-amber);
+  color: var(--sv-on-amber);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px #ffe4bd99, 0 8px 32px var(--sv-amber-glow);
+}
+
+.sv-button--primary:hover:not(:disabled) { background: var(--sv-amber-soft); }
+
+.sv-button--ghost {
+  border-color: #eef2f847;
+  background: #0d1322b3;
+  color: var(--sv-text);
+}
+
+.sv-button--ghost:hover:not(:disabled) { background: #212b40; }
+.sv-button:disabled { cursor: progress; }
+
+.sv-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.game-screen :focus-visible,
+.sv-button:focus-visible {
+  outline: 2px solid var(--sv-amber);
+  outline-offset: 3px;
+}

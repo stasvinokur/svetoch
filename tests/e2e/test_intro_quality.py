@@ -16,8 +16,8 @@ def test_auto_preset_survives_title_menu_and_xray_and_cadence_resumes(demo_url, 
     start.click()
     expect(page.locator("canvas")).to_be_focused(timeout=15_000)
 
-    preset = page.locator("#game-menu select[data-step]")
-    expect(preset).to_have_value("auto")
+    preset = page.locator("#game-menu fieldset[data-step]")
+    expect(preset.locator('input[value="auto"]')).to_be_checked()
     step = preset.get_attribute("data-step")
     assert step in {"0", "1", "2", "3", "4"}
 
