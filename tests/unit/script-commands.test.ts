@@ -167,3 +167,30 @@ test("keeps at most 64 lights across already accepted and pending batches", () =
   render();
   expect(frame.emitterCount).toBe(1);
 });
+
+test("a zone restart discards queued and in-flight lights and restores the script light budget", () => {
+  class DeferredScriptRuntime extends MemoryScriptRuntime {
+    finish?: () => void;
+
+    override run(source: string, emit: (event: ScriptEvent) => void): void {
+      this.finish = () => super.run(source, emit);
+    }
+  }
+  const runtime = new DeferredScriptRuntime({ full: Array(MAX_SCRIPT_LIGHTS).fill(light), flare: [flare] });
+  const { zone, commands, frame, render } = setup(runtime);
+  commands.run("full", () => {});
+  runtime.finish?.();
+  commands.run("flare", () => {});
+  commands.reset();
+  zone.restart();
+  runtime.finish?.();
+  zone.simulate(dt);
+  render();
+  expect(frame.emitterCount).toBe(0);
+  expect(zone.flares.count).toBe(0);
+  commands.run("full", () => {});
+  runtime.finish?.();
+  zone.simulate(dt);
+  render();
+  expect(frame.emitterCount).toBe(MAX_SCRIPT_LIGHTS);
+});

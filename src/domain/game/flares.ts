@@ -43,6 +43,12 @@ export class Flares {
 
   constructor(private readonly terrain: Terrain) {}
 
+  clear(): void {
+    this.serial.fill(0);
+    this.power.fill(0);
+    this.pendingHead = this.pendingCount = this.sequence = this.count = 0;
+  }
+
   throwFrom(x: number, y: number, dx: number, dy: number, color: number | LinearColor): boolean {
     const length = Math.hypot(dx, dy);
     if (length === 0) return false;

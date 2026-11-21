@@ -18,9 +18,13 @@ export class SandboxHud {
   private frames = 0;
   private previousTick = 0;
 
-  constructor(screen: DemoScreen, preset: LightingPreset, forceByte: boolean, software: boolean, benchmark: boolean, sandbox: boolean) {
+  constructor(
+    screen: DemoScreen, preset: LightingPreset, forceByte: boolean, software: boolean, benchmark: boolean,
+    sandbox: boolean, private readonly gameSettings?: HTMLElement,
+  ) {
     const panel = this.panel;
     panel.className = "sandbox-panel";
+    if (gameSettings) this.preset.add(new Option("Авто", "auto"));
     for (const key of Object.keys(LIGHTING_PRESETS)) {
       this.preset.add(key === "low" ? this.lowOption : new Option(key[0].toUpperCase() + key.slice(1), key));
     }
@@ -33,13 +37,14 @@ export class SandboxHud {
     }
     this.color.className = "light-color";
     this.stats.className = "render-stats";
-    panel.append(this.label("Пресет", this.preset), this.label("Формат", this.format));
+    (gameSettings ?? panel).append(this.label("Пресет", this.preset), this.label("Формат", this.format));
     if (sandbox && !benchmark) panel.append(this.label("Кисть", this.material), this.color, this.bounce);
     panel.append(this.stats);
     screen.controls.before(panel);
     screen.controls.textContent = "WASD / стрелки / СКМ — камера · ЛКМ — рисовать · ПКМ / Shift+ЛКМ — стереть · "
       + "1–4 — цвет · L / Alt+ЛКМ — поставить свет · C — убрать источники · B — отскок";
     if (!sandbox) screen.controls.textContent = "A / D — ходьба · Пробел — прыжок · ЛКМ / F — бросок · 1–4 / колесо — цвет";
+    if (gameSettings) screen.controls.textContent = "";
     if (benchmark) {
       this.preset.disabled = this.format.disabled = true;
       screen.controls.textContent = "Бенчмарк · автоматическая прокрутка камеры";
@@ -54,8 +59,8 @@ export class SandboxHud {
     screen.main.append(this.benchmark);
   }
 
-  setQuality(preset: LightingPreset, step: QualityStep): void {
-    this.preset.value = preset;
+  setQuality(preset: LightingPreset, step: QualityStep, auto = false): void {
+    this.preset.value = this.gameSettings && auto ? "auto" : preset;
     this.preset.dataset.step = String(step);
     this.lowOption.text = step === 3 ? "Low · ½ DPR" : "Low";
   }

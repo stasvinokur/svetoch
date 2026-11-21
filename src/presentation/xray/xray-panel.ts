@@ -71,6 +71,7 @@ export class XRayPanel {
     private readonly build: Pick<XRayReport, "version" | "browser" | "renderer">,
     private readonly changed: () => void,
     measure: () => void,
+    private readonly available: () => boolean = () => true,
   ) {
     const panel = this.panel;
     panel.id = "xray-timing";
@@ -79,7 +80,7 @@ export class XRayPanel {
     panel.setAttribute("aria-label", "Рентген движка");
     this.toggle.setAttribute("aria-controls", panel.id);
     this.toggle.setAttribute("aria-expanded", "false");
-    this.toggle.addEventListener("click", this.togglePanel);
+    this.toggle.addEventListener("click", () => { if (this.available()) this.togglePanel(); });
     hud.append(this.toggle);
 
     const heading = document.createElement("h2");
@@ -148,6 +149,8 @@ export class XRayPanel {
 
   get isOpen(): boolean { return this.xray.isOpen; }
 
+  close(): void { if (this.isOpen) this.togglePanel(); }
+
   syncPreset(): void {
     this.xray.syncPreset();
     if (this.isOpen) this.updateView();
@@ -211,7 +214,7 @@ export class XRayPanel {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || !this.available()) return;
     const focused = document.activeElement;
     const hasFocus = focused === this.screen.canvas || focused === this.toggle || this.panel.contains(focused);
     const editing = focused?.closest("input, textarea, select, [contenteditable]");

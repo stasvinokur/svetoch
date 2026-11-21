@@ -79,3 +79,22 @@ test("fireflies stay inside the map at an edge", () => {
   expect(Math.max(...flies.x)).toBeLessThanOrEqual(world.width - 3);
   expect(Math.max(...flies.y)).toBeLessThanOrEqual(world.height - 3);
 });
+
+test("idle guidance moves and brightens only exit-guiding swarms", () => {
+  const { terrain } = terrainFixture();
+  const swarms = [
+    { x: 90, y: 60, count: 6, radius: 4, towardsExit: true },
+    { x: 90, y: 80, count: 6, radius: 4, towardsExit: false },
+  ];
+  const exit = { x: 210, y: 60 };
+  const guided = new Fireflies(swarms, exit, terrain, 72);
+  const normal = new Fireflies(swarms, exit, terrain, 72);
+  for (let i = 1; i <= 60; i++) {
+    guided.step(dt, i * dt, 235, 61, true);
+    normal.step(dt, i * dt, 235, 61);
+  }
+  expect(guided.x[0] - normal.x[0]).toBeGreaterThan(10);
+  expect(guided.power[0]).toBeGreaterThan(normal.power[0]);
+  expect(guided.x.slice(6)).toEqual(normal.x.slice(6));
+  expect(guided.power.slice(6)).toEqual(normal.power.slice(6));
+});

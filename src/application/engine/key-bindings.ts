@@ -28,6 +28,6 @@ export function actionForCode(code: string): InputAction | undefined {
   return bindings.get(code);
 }
 
-export function shouldPreventDefault(code: string, gameFocused: boolean, consoleOpen: boolean): boolean {
-  return gameFocused && !consoleOpen && gameOnlyDefaults.has(code);
+export function shouldPreventDefault(code: string, gameFocused: boolean, blocked: boolean): boolean {
+  return gameFocused && !blocked && gameOnlyDefaults.has(code);
 }

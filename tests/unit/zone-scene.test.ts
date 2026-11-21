@@ -118,6 +118,35 @@ test("ghost input walks the baked zone from spawn to its exit", async () => {
   expect(scene.time).toBeCloseTo(77.9333, 3);
   expect(scene.time).toBeGreaterThanOrEqual(60);
   expect(scene.time).toBeLessThanOrEqual(120);
+
+  scene.restart();
+  expect(scene.progress.finished).toBe(false);
+  expect(scene.progress.checkpoint).toBe(zone.definition.spawn);
+  expect(scene.player.x).toBe(zone.definition.spawn.x);
+  expect(scene.camera.x).toBe(0);
+  expect(scene.time).toBe(0);
+});
+
+test("restarting after a thrown flare restores the candle and the first hint", async () => {
+  const input = new RecordedInput();
+  const scene = new ZoneScene(await loadBaked(), config, input, 1);
+  const frame = new RenderFrame(scene.spriteCapacity, scene.emitterCapacity);
+  for (let i = 0; i < 60; i++) scene.simulate(dt);
+  expect(scene.hints.active).toBe("throw");
+  input.pressed = InputAction.color3 | InputAction.throw;
+  scene.simulate(dt);
+  expect(scene.flares.count).toBe(1);
+  expect(scene.selectedColor).toBe(2);
+  expect(scene.hints.active).toBeNull();
+
+  scene.restart();
+  scene.buildFrame(frame, 1);
+  expect(frame.sceneTime).toBe(0);
+  expect(frame.emitterCount).toBe(1);
+  expect(scene.flares.count).toBe(0);
+  expect(scene.selectedColor).toBe(0);
+  for (let i = 0; i < 60; i++) scene.simulate(dt);
+  expect(scene.hints.active).toBe("throw");
 });
 
 test("the start has one candle and the swarms have small sprites with separate GI disks", async () => {

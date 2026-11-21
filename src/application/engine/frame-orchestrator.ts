@@ -8,6 +8,7 @@ import type { Renderer } from "../ports/renderer";
 export class FrameOrchestrator {
   private previousTimeMs: number | undefined;
   private paused = false;
+  private simulationPaused = false;
   private running = false;
 
   constructor(
@@ -34,6 +35,14 @@ export class FrameOrchestrator {
     this.onPauseChange(false);
   }
 
+  get isSimulationPaused(): boolean { return this.simulationPaused || this.paused; }
+
+  setSimulationPaused(paused: boolean): void {
+    if (this.simulationPaused === paused) return;
+    this.simulationPaused = paused;
+    this.previousTimeMs = undefined;
+  }
+
   private readonly onPauseChange = (paused: boolean): void => {
     this.paused = paused;
     this.previousTimeMs = undefined;
@@ -47,7 +56,7 @@ export class FrameOrchestrator {
     const cpuStart = this.timing?.clock.now() ?? timeMs;
     const dt = (timeMs - (this.previousTimeMs ?? timeMs)) / 1000;
     this.previousTimeMs = timeMs;
-    const steps = this.fixedStep.advance(dt);
+    const steps = this.simulationPaused ? 0 : this.fixedStep.advance(dt);
     for (let step = 0; step < steps; step++) {
       this.simulate(FIXED_STEP_SECONDS);
     }

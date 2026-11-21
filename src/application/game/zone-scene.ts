@@ -7,16 +7,17 @@ import { Camera, LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from
 import { Fireflies, FIREFLY_COLOR, FIREFLY_RADIUS } from "@domain/game/fireflies";
 import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, Flares, selectFlareColor } from "@domain/game/flares";
 import { Player, type PlayerContent } from "@domain/game/player";
-import type { HintKind } from "@domain/game/zone";
-import { overlaps, ZoneProgress } from "@domain/game/zone-progress";
+import { ZoneProgress } from "@domain/game/zone-progress";
 import { InputAction, InputState } from "../dto/input-state";
 import type { RenderFrame } from "../dto/render-frame";
 import { RcSprite } from "../dto/rc-sprite";
 import type { InputSource } from "../ports/input-source";
+import { HintEvent, HintPolicy } from "./hint-policy";
 import type { LoadedZone } from "./load-zone";
 import type { ZoneAudio } from "./zone-audio";
 
 const COLOR_ACTIONS = [InputAction.color1, InputAction.color2, InputAction.color3, InputAction.color4];
+const MOVEMENT = InputAction.moveLeft | InputAction.moveRight | InputAction.jump;
 const FIRST_THROW = 39;
 const THROW_INTERVAL = 210;
 const FLARE_INTENSITY = 14;
@@ -39,13 +40,12 @@ export class ZoneScene {
   beginScriptStep?: () => void;
   audio?: ZoneAudio;
   selectedColor = 0;
-  hint: HintKind | null = null;
+  readonly hints: HintPolicy;
   time = 0;
   tourProgress = 0;
   private readonly lightTints: Uint32Array;
   private readonly inputState = new InputState();
   private readonly scriptLights: ScriptLights;
-  private completedHints = 0;
   private renderedX = 0;
   private renderedY = 0;
   private tourStep = 0;
@@ -59,6 +59,7 @@ export class ZoneScene {
     const { definition, terrain, liquid, world } = zone;
     this.player = new Player(player, definition.spawn, terrain, liquid);
     this.progress = new ZoneProgress(definition);
+    this.hints = new HintPolicy(definition.hints);
     this.flares = new Flares(terrain);
     this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
     this.scriptLights = new ScriptLights(tourSeconds ? 0 : MAX_SCRIPT_LIGHTS);
@@ -74,7 +75,23 @@ export class ZoneScene {
 
   get world() { return this.zone.world; }
 
-  private throwFlare(aimed: boolean, color: number | LinearColor = this.selectedColor): void {
+  restart(): void {
+    this.player.reset(this.zone.definition.spawn);
+    this.player.facing = 1;
+    this.progress.reset();
+    this.flares.clear();
+    this.scriptLights.clear();
+    this.fireflies.reset();
+    this.hints.reset();
+    this.audio?.reset();
+    this.time = this.selectedColor = 0;
+    this.snapCamera();
+    this.renderedX = this.camera.x;
+    this.renderedY = this.camera.y;
+    this.lightRevision++;
+  }
+
+  private throwFlare(aimed: boolean, color: number | LinearColor = this.selectedColor): boolean {
     const { x, y, facing } = this.player;
     const originY = y - 8;
     let dx = facing;
@@ -84,8 +101,10 @@ export class ZoneScene {
       dy = this.renderedY + this.inputState.aimY * VIEW_HEIGHT - originY;
       if (Math.abs(dx) > 0.1) this.player.facing = Math.sign(dx);
     }
-    if (this.flares.throwFrom(x, originY, dx, dy, color)) this.audio?.throwFlare(x, this.camera.x);
+    if (!this.flares.throwFrom(x, originY, dx, dy, color)) return false;
+    this.audio?.throwFlare(x, this.camera.x);
     this.lightRevision++;
+    return true;
   }
 
   readonly applyScriptCommand = (command: ScriptCommand): void => {
@@ -117,43 +136,31 @@ export class ZoneScene {
       return;
     }
     this.time += dt;
+    const interact = input.wasPressed(InputAction.interact);
+    let events = ((input.actions | input.pressed) & MOVEMENT) || interact ? HintEvent.move : 0;
     const direction = Number(input.isDown(InputAction.moveRight)) - Number(input.isDown(InputAction.moveLeft));
     this.player.step(dt, direction, input.isDown(InputAction.jump), input.wasPressed(InputAction.jump));
-    if (input.wasPressed(InputAction.jump)) this.completedHints |= 4;
-    if (this.progress.update(this.player, input.wasPressed(InputAction.interact))) this.snapCamera();
+    if (this.player.jumped) events |= HintEvent.jump;
+    if (this.progress.update(this.player, interact)) this.snapCamera();
     else this.followPlayer();
+    if (this.progress.finished) events |= HintEvent.action;
 
     let color = -1;
     for (let i = 0; i < COLOR_ACTIONS.length; i++) {
       if (input.wasPressed(COLOR_ACTIONS[i])) color = i;
     }
     this.selectedColor = selectFlareColor(this.selectedColor, color, input.wheel);
-    if (color >= 0 || input.wheel !== 0) this.completedHints |= 2;
+    if (color >= 0 || input.wheel !== 0) events |= HintEvent.color;
     if (input.wasPressed(InputAction.throw)) {
-      this.throwFlare(input.pointerPressed);
-      this.completedHints |= 1;
+      events |= this.throwFlare(input.pointerPressed) ? HintEvent.throw : HintEvent.move;
     }
+    this.hints.update(this.time, this.player.x, this.player.y - this.player.height / 2, events, this.progress.atExit);
     this.advanceLights(dt);
     this.stepAudio(dt);
-    this.updateHint();
   };
 
   private stepAudio(dt: number): void {
     this.audio?.step(dt, this.player, this.camera.x, this.flares, this.fireflies, this.progress.finished);
-  }
-
-  private updateHint(): void {
-    this.hint = this.progress.atExit && !this.progress.finished ? "action" : null;
-    if (this.hint || this.progress.finished) return;
-    const hints = this.zone.definition.hints;
-    for (let i = 0; i < hints.length; i++) {
-      const hint = hints[i];
-      const used = hint.kind === "throw" ? 1 : hint.kind === "color" ? 2 : hint.kind === "jump" ? 4 : 0;
-      if ((this.completedHints & used) === 0 && overlaps(this.player.x, this.player.y - this.player.height / 2, hint)) {
-        this.hint = hint.kind;
-        return;
-      }
-    }
   }
 
   private snapCamera(): void {
@@ -170,7 +177,7 @@ export class ZoneScene {
 
   private advanceLights(dt: number): void {
     this.flares.step(dt);
-    this.fireflies.step(dt, this.time, this.player.x, this.player.y);
+    this.fireflies.step(dt, this.time, this.player.x, this.player.y, this.hints.showDirection);
   }
 
   private positionTourPlayer(fraction: number): void {

@@ -1,11 +1,10 @@
 const OVERLAP_SECONDS = 1.2;
 
 class Deck {
-  readonly element = new Audio();
   readonly gain: GainNode;
   url = "";
 
-  constructor(context: AudioContext, output: AudioNode) {
+  constructor(context: AudioContext, output: AudioNode, readonly element: HTMLAudioElement) {
     this.element.preload = "metadata";
     this.gain = context.createGain();
     this.gain.gain.value = 0;
@@ -35,8 +34,11 @@ export class MusicLoop {
   private fadeEnd = 0;
   private timer: number | undefined;
 
-  constructor(private readonly context: AudioContext, output: AudioNode, private url: string) {
-    this.decks = [new Deck(context, output), new Deck(context, output)];
+  constructor(
+    private readonly context: AudioContext, output: AudioNode, private url: string,
+    players: readonly [HTMLAudioElement, HTMLAudioElement],
+  ) {
+    this.decks = [new Deck(context, output, players[0]), new Deck(context, output, players[1])];
     for (const deck of this.decks) deck.element.addEventListener("error", this.fail);
   }
 
@@ -53,7 +55,7 @@ export class MusicLoop {
     }
   }
 
-  /** Both elements are played in the gesture to unlock later loops on Safari. */
+  /** Reuse the elements primed by the gesture for later crossfades. */
   start(): void {
     if (this.failed || (this.primed && !this.paused && !this.needsGesture)) return;
     const active = this.decks[this.activeIndex];

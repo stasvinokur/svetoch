@@ -48,7 +48,7 @@ def prepare_audio_page(page):
 def test_audio_waits_for_game_gesture_and_mute_and_visibility_control_output(demo_url, gi_page):
     page, errors = gi_page
     tracks = prepare_audio_page(page)
-    page.goto(f"{demo_url}?q=potato&fmt=8")
+    page.goto(f"{demo_url}?q=potato&fmt=8&skipintro=1")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
     assert page.evaluate("audioProbe.contexts.every(context => context.state === 'suspended')")
     assert tracks == []
@@ -86,7 +86,7 @@ def test_dawn_selection_keeps_procedural_effects_when_music_cannot_decode(demo_u
     page, errors = gi_page
     tracks = prepare_audio_page(page)
     page.route("**/*.mp3", lambda route: route.fulfill(status=200, content_type="audio/mpeg", body=b"invalid audio"))
-    page.goto(f"{demo_url}?q=potato&music=dawn")
+    page.goto(f"{demo_url}?q=potato&music=dawn&skipintro=1")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
     assert tracks == []
 
@@ -105,7 +105,7 @@ def test_audio_can_sniff_mp3_with_generic_mime(demo_url, gi_page):
     page, errors = gi_page
     prepare_audio_page(page)
     page.route("**/*.mp3", lambda route: route.fulfill(response=route.fetch(), content_type="application/octet-stream"))
-    page.goto(f"{demo_url}?q=potato")
+    page.goto(f"{demo_url}?q=potato&skipintro=1")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
     page.locator("canvas").focus()
     page.keyboard.press("f")

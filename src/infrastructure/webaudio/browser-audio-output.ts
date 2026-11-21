@@ -4,6 +4,7 @@ import type { AudioMood, AudioOutput, MusicTrack } from "@app/ports/audio-output
 import { Rng } from "@domain/engine/sim/rng";
 import { EffectVoices } from "./effect-voices";
 import { MusicLoop } from "./music-loop";
+import * as tracks from "./music-tracks";
 
 function caveImpulse(context: AudioContext): AudioBuffer {
   const length = Math.floor(context.sampleRate * 1.4);
@@ -38,7 +39,7 @@ function peakGuard(context: AudioContext): WaveShaperNode {
 }
 
 class AudioGraph {
-  readonly music: MusicLoop | null;
+  readonly music: MusicLoop;
   readonly voices: EffectVoices;
   readonly master: GainNode;
   private readonly musicBus: GainNode;
@@ -47,7 +48,10 @@ class AudioGraph {
   private readonly wet: GainNode;
   private readonly dry: GainNode;
 
-  constructor(context: AudioContext, url: string | undefined, mood: AudioMood, muted: boolean) {
+  constructor(
+    context: AudioContext, url: string, mood: AudioMood, gain: number,
+    players: readonly [HTMLAudioElement, HTMLAudioElement],
+  ) {
     this.musicBus = context.createGain();
     this.effectsBus = context.createGain();
     this.lowpass = context.createBiquadFilter();
@@ -64,7 +68,7 @@ class AudioGraph {
     limiter.attack.value = 0.002;
     limiter.release.value = 0.16;
     this.master = context.createGain();
-    this.master.gain.value = muted ? 0 : 1;
+    this.master.gain.value = gain;
 
     this.musicBus.connect(this.lowpass);
     this.effectsBus.connect(this.lowpass);
@@ -78,7 +82,7 @@ class AudioGraph {
     this.musicBus.gain.value = mood.musicGain;
     this.effectsBus.gain.value = mood.effectsGain;
     this.voices = new EffectVoices(context, this.effectsBus);
-    this.music = url ? new MusicLoop(context, this.musicBus, url) : null;
+    this.music = new MusicLoop(context, this.musicBus, url, players);
   }
 
   setMood(mood: AudioMood, at: number): void {
@@ -94,64 +98,73 @@ class AudioGraph {
 function ignoreAudioRejection(): void {}
 
 export class BrowserAudioOutput implements AudioOutput {
-  private context: AudioContext | undefined;
   private graph: AudioGraph | undefined;
   private muted = false;
+  private volume = 1;
   private paused = false;
   private unavailable = false;
   private mood = audioMoodPolicy(0, "zone1", false);
   private track: MusicTrack = "cave";
 
-  constructor(private readonly tracks: Readonly<Partial<Record<MusicTrack, string>>>) {}
+  constructor(
+    private readonly context: AudioContext,
+    private readonly players: readonly [HTMLAudioElement, HTMLAudioElement],
+  ) {}
 
   start(): void {
-    if (this.paused || this.unavailable || typeof AudioContext === "undefined") return;
+    if (this.paused || this.unavailable) return;
     try {
-      const context = this.context ??= new AudioContext();
+      const context = this.context;
       if (context.state !== "running") void context.resume().catch(ignoreAudioRejection);
-      this.graph ??= new AudioGraph(context, this.tracks[this.track], this.mood, this.muted);
-      this.graph.music?.start();
+      this.graph ??= new AudioGraph(context, tracks[this.track], this.mood, this.muted ? 0 : this.volume, this.players);
+      this.graph.music.start();
     } catch {
       this.unavailable = true;
-      void this.context?.close().catch(ignoreAudioRejection);
-      this.context = undefined;
+      void this.context.close().catch(ignoreAudioRejection);
       this.graph = undefined;
     }
   }
 
   setTrack(track: MusicTrack): void {
     this.track = track;
-    const url = this.tracks[track];
-    if (url) this.graph?.music?.setUrl(url);
+    this.graph?.music.setUrl(tracks[track]);
   }
 
   setMood(mood: AudioMood): void {
     if (this.mood === mood) return;
     this.mood = mood;
-    this.graph?.setMood(mood, this.context!.currentTime);
+    this.graph?.setMood(mood, this.context.currentTime);
   }
 
   playCues(cues: AudioCues): void {
-    const context = this.context;
-    if (this.paused || !context) return;
-    this.graph?.voices.play(cues, context.currentTime);
+    if (this.paused) return;
+    this.graph?.voices.play(cues, this.context.currentTime);
   }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    this.graph?.master.gain.setTargetAtTime(muted ? 0 : 1, this.context!.currentTime, 0.012);
+    this.updateGain();
+  }
+
+  setVolume(volume: number): void {
+    this.volume = Math.max(0, Math.min(1, volume));
+    this.updateGain();
+  }
+
+  private updateGain(): void {
+    this.graph?.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.context.currentTime, 0.012);
   }
 
   pause(): void {
     this.paused = true;
-    this.graph?.music?.pause();
-    void this.context?.suspend().catch(ignoreAudioRejection);
+    this.graph?.music.pause();
+    if (!this.unavailable) void this.context.suspend().catch(ignoreAudioRejection);
   }
 
   resume(): void {
     this.paused = false;
-    if (!this.context) return;
+    if (this.unavailable) return;
     void this.context.resume().catch(ignoreAudioRejection);
-    this.graph?.music?.resume();
+    this.graph?.music.resume();
   }
 }

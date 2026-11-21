@@ -19,7 +19,7 @@ export class KeyboardPointerInput implements InputSource {
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
-    private readonly isConsoleOpen: () => boolean = () => false,
+    private readonly isBlocked: () => boolean = () => false,
   ) {
     const options = { signal: this.listeners.signal };
     window.addEventListener("keydown", this.onKeyDown, options);
@@ -37,7 +37,7 @@ export class KeyboardPointerInput implements InputSource {
   }
 
   read(state: InputState): void {
-    if (this.isConsoleOpen() && (this.keyboardActions || this.throwPointerId !== undefined
+    if (this.isBlocked() && (this.keyboardActions || this.throwPointerId !== undefined
         || this.pressed || this.wheel)) this.clearActions();
     state.actions = this.keyboardActions | (this.throwPointerId === undefined ? 0 : InputAction.throw);
     state.pressed = this.pressed;
@@ -61,9 +61,9 @@ export class KeyboardPointerInput implements InputSource {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const gameFocused = document.activeElement === this.canvas && document.hasFocus();
-    const consoleOpen = this.isConsoleOpen();
-    if (shouldPreventDefault(event.code, gameFocused, consoleOpen)) event.preventDefault();
-    if (!gameFocused || consoleOpen) return;
+    const blocked = this.isBlocked();
+    if (shouldPreventDefault(event.code, gameFocused, blocked)) event.preventDefault();
+    if (!gameFocused || blocked) return;
 
     const action = actionForCode(event.code);
     if (action === undefined) return;
@@ -117,7 +117,7 @@ export class KeyboardPointerInput implements InputSource {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (!this.updatePointer(event)) return;
-    if (event.button !== 0 || this.isConsoleOpen() || this.throwPointerId !== undefined) return;
+    if (event.button !== 0 || this.isBlocked() || this.throwPointerId !== undefined) return;
     this.canvas.focus({ preventScroll: true });
     this.canvas.setPointerCapture(event.pointerId);
     this.throwPointerId = event.pointerId;
@@ -128,7 +128,7 @@ export class KeyboardPointerInput implements InputSource {
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
-    if (document.activeElement !== this.canvas || this.isConsoleOpen() || event.ctrlKey || event.deltaY === 0) return;
+    if (document.activeElement !== this.canvas || this.isBlocked() || event.ctrlKey || event.deltaY === 0) return;
     event.preventDefault();
     this.wheel = (this.wheel + Math.sign(event.deltaY)) % 4;
   };

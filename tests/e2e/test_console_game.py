@@ -7,7 +7,7 @@ from test_gi_sandbox import gi_page, luminance
 
 
 def start_zone(page, demo_url):
-    page.goto(f"{demo_url}?q=potato&fmt=8")
+    page.goto(f"{demo_url}?q=potato&fmt=8&skipintro=1")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
 
 

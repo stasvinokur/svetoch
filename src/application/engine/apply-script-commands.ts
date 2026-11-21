@@ -4,6 +4,7 @@ import type { ScriptEvent, ScriptRuntime } from "../ports/script-runtime";
 export class ApplyScriptCommands {
   private readonly pending: ScriptCommand[] = [];
   private lightCount = 0;
+  private generation = 0;
 
   constructor(
     private readonly runtime: ScriptRuntime,
@@ -14,8 +15,9 @@ export class ApplyScriptCommands {
   ) {}
 
   run(source: string, emit: (event: ScriptEvent) => void): void {
+    const generation = this.generation;
     this.runtime.run(source, (event) => {
-      if (event.type === "complete") {
+      if (event.type === "complete" && generation === this.generation) {
         try {
           const batch = validateScriptBatch(event.commands, this.width, this.height, this.pixelsPerUnit, this.lightCount);
           for (const command of batch.commands) this.pending.push(command);
@@ -27,6 +29,12 @@ export class ApplyScriptCommands {
       }
       emit(event);
     });
+  }
+
+  reset(): void {
+    this.generation++;
+    this.pending.length = 0;
+    this.lightCount = 0;
   }
 
   readonly beginStep = (): void => {

@@ -17,7 +17,7 @@ def test_default_route_renders_the_baked_zone(demo_url, gi_page):
 
 def test_zone_png_ids_are_exact(demo_url, gi_page):
     page, errors = gi_page
-    page.goto(f"{demo_url}?q=potato&fmt=8")
+    page.goto(f"{demo_url}?q=potato&fmt=8&skipintro=1")
     page.wait_for_function("window.giProbe.frames >= 1", timeout=45_000)
     points = [(60, 340), (100, 360), (1400, 360), (706, 70), (3199, 415)]
     path = Path(__file__).resolve().parents[2] / "assets/zones/zone1/material.png"
@@ -33,7 +33,7 @@ def test_zone_png_ids_are_exact(demo_url, gi_page):
 
 def test_flare_lights_the_floor_and_back_wall_and_d_scrolls_the_camera(demo_url, gi_page):
     page, errors = gi_page
-    page.goto(f"{demo_url}?q=potato&fmt=8")
+    page.goto(f"{demo_url}?q=potato&fmt=8&skipintro=1")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
     canvas = page.locator("canvas")
     canvas.focus()

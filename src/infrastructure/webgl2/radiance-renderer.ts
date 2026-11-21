@@ -65,6 +65,8 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
 
   resetSyncTimings(): void { this.syncPasses = null; }
 
+  resetLightingHistory(): void { this.pipeline.current?.resetLightingHistory(); }
+
   readLight(x: number, y: number) {
     return this.pipeline.current?.probe?.readLight(x, y) ?? null;
   }

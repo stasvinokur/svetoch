@@ -201,6 +201,8 @@ export class RcPipeline {
     this.debugViews ??= new RcDebugViews(this.gl, this.resources);
   }
 
+  resetLightingHistory(): void { this.historyValid = false; }
+
   render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugOutput, timeMs?: number): void {
     // Copy a completed readback before queuing the new frame's drawing commands.
     if (timeMs !== undefined) this.probe?.poll();

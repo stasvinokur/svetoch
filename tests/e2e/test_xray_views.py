@@ -91,7 +91,7 @@ def test_xray_views_capture_distinct_pixels_and_close_to_final(demo_url, gi_page
 def test_xray_reports_sync_timings_and_game_input_stays_live(demo_url, gi_page):
     page, errors = gi_page
     page.add_init_script("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });")
-    page.goto(f"{demo_url}?q=potato")
+    page.goto(f"{demo_url}?q=potato&skipintro=1")
     wait_for_frames(page)
     canvas = page.locator("canvas")
     panel = page.locator("#xray-timing")

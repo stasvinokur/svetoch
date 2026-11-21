@@ -29,9 +29,20 @@ export class ZoneAudio {
     this.rng = new Rng(seed);
   }
 
-  toggleMute(): void {
-    this.muted = !this.muted;
-    this.output.setMuted(this.muted);
+  get isMuted(): boolean { return this.muted; }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.output.setMuted(muted);
+  }
+
+  toggleMute(): void { this.setMuted(!this.muted); }
+
+  setVolume(volume: number): void { this.output.setVolume(volume); }
+
+  reset(): void {
+    this.stride = this.openness = this.cues.count = 0;
+    this.flyIn = 0.8;
   }
 
   throwFlare(x: number, cameraX: number): void {

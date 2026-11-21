@@ -44,8 +44,16 @@ export class Fireflies {
     this.step(0, 0, Infinity, Infinity);
   }
 
-  step(dt: number, time: number, playerX: number, playerY: number): void {
+  reset(): void {
+    this.guide.fill(0);
+    this.x.fill(0);
+    this.y.fill(0);
+    this.step(0, 0, Infinity, Infinity);
+  }
+
+  step(dt: number, time: number, playerX: number, playerY: number, guiding = false): void {
     const bounds = this.terrain.world;
+    const guidePulse = guiding ? 0.08 * (1 + Math.sin(5 * time)) : 0;
     let i = 0;
     for (let s = 0; s < this.swarms.length; s++) {
       const swarm = this.swarms[s];
@@ -53,7 +61,8 @@ export class Fireflies {
       const exitY = this.exit.y - swarm.y;
       const exitDistance = Math.hypot(exitX, exitY);
       const near = Math.max(0, 1 - Math.hypot(playerX - swarm.x, playerY - swarm.y) / GUIDE_DISTANCE);
-      const target = swarm.towardsExit ? Math.min(exitDistance, GUIDE_OFFSET) * near : 0;
+      const highlight = guiding && swarm.towardsExit;
+      const target = swarm.towardsExit ? Math.min(exitDistance, GUIDE_OFFSET * near + (highlight ? 14 : 0)) : 0;
       this.guide[s] += (target - this.guide[s]) * Math.min(1, 2.5 * dt);
       const drift = exitDistance > 0 ? this.guide[s] / exitDistance : 0;
       const centerX = swarm.x + exitX * drift;
@@ -70,7 +79,7 @@ export class Fireflies {
         }
         this.x[i] = x;
         this.y[i] = y;
-        this.power[i] = 0.42 + 0.16 * Math.sin(2 * phase);
+        this.power[i] = 0.42 + 0.16 * Math.sin(2 * phase) + (swarm.towardsExit ? guidePulse : 0);
       }
     }
   }

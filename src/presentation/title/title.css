@@ -1,0 +1,85 @@
+.intro-active > header { visibility: hidden; }
+
+.intro-overlay {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: grid;
+  align-items: safe center;
+  overflow: auto;
+  padding: clamp(0.75rem, 4vw, 3rem);
+  background: linear-gradient(105deg, #0b1018d9, #0b1018a6 57%, #0b1018ed);
+}
+
+.intro-card {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: clamp(1.2rem, 4vw, 3rem);
+  width: min(100%, 47rem);
+  margin-inline: auto;
+}
+
+.intro-welcome h2 {
+  margin: 0;
+  color: #ffdcad;
+  font: 700 clamp(2.25rem, 7vw, 4.75rem) / 1 Georgia, serif;
+}
+
+.intro-welcome p {
+  max-width: 18rem;
+  margin: 0.75rem 0 1.15rem;
+  color: #eeded0;
+  font-size: clamp(0.9rem, 2.3vw, 1.25rem);
+  line-height: 1.45;
+}
+
+.intro-welcome button {
+  min-height: 2.75rem;
+  padding: 0.55rem 1.35rem;
+  border: 1px solid #ffd4a0;
+  border-radius: 0.35rem;
+  background: #ffbd73;
+  color: #25150c;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.intro-welcome button:hover { background: #ffcf98; }
+.intro-welcome button:disabled { opacity: 0.7; cursor: progress; }
+.intro-welcome small { display: block; margin-top: 0.65rem; color: #bdab9e; }
+
+.intro-controls {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.45rem 0.85rem;
+  margin: 0;
+  padding: clamp(0.7rem, 2vw, 1.15rem);
+  border: 1px solid #675548;
+  border-radius: 0.5rem;
+  background: #141c27eb;
+  color: #dce5ef;
+  font-size: 0.875rem;
+}
+
+.intro-controls dd { margin: 0; text-align: end; }
+.intro-controls kbd {
+  display: inline-block;
+  padding: 0.18rem 0.42rem;
+  border: 1px solid #526277;
+  border-bottom-width: 2px;
+  border-radius: 0.25rem;
+  background: #263346;
+  color: #fff0dc;
+  font: 600 1rem / 1.15 system-ui, sans-serif;
+}
+
+@media (max-width: 42rem) {
+  .intro-card { grid-template-columns: 1fr; }
+  .intro-welcome h2 { font-size: clamp(1.65rem, 8vw, 2.5rem); }
+  .intro-welcome p { margin: 0.35rem 0 0.6rem; }
+  .intro-welcome button { min-height: 2.4rem; }
+  .intro-welcome small { display: inline-block; margin: 0 0 0 0.65rem; }
+}

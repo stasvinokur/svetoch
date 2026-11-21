@@ -1,0 +1,53 @@
+import type { HintKind, ZoneDefinition } from "@domain/game/zone";
+import { overlaps } from "@domain/game/zone-progress";
+
+export const HintEvent = {
+  move: 1,
+  throw: 2,
+  color: 4,
+  jump: 8,
+  action: 16,
+} as const;
+
+const THROW_DELAY = 1;
+const COLOR_DELAY = 2;
+const IDLE_DELAY = 20;
+const TIME_EPSILON = 1e-8;
+
+export class HintPolicy {
+  active: HintKind | null = null;
+  showDirection = false;
+  private used = 0;
+  private firstThrowAt = Infinity;
+  private idleSince = 0;
+
+  constructor(private readonly hints: ZoneDefinition["hints"]) {}
+
+  reset(): void {
+    this.active = null;
+    this.showDirection = false;
+    this.used = 0;
+    this.firstThrowAt = Infinity;
+    this.idleSince = 0;
+  }
+
+  update(time: number, x: number, y: number, events: number, atExit: boolean): void {
+    if (events & HintEvent.throw && !(this.used & HintEvent.throw)) this.firstThrowAt = time;
+    this.used |= events;
+    if (events) this.idleSince = time;
+    this.showDirection = time - this.idleSince + TIME_EPSILON >= IDLE_DELAY;
+    this.active = this.choose(time, x, y, atExit);
+  }
+
+  private choose(time: number, x: number, y: number, atExit: boolean): HintKind | null {
+    if (atExit && !(this.used & HintEvent.action)) return "action";
+    for (let i = 0; i < this.hints.length; i++) {
+      const hint = this.hints[i];
+      if ((hint.kind === "jump" || hint.kind === "action") && !(this.used & HintEvent[hint.kind])
+          && overlaps(x, y, hint)) return hint.kind;
+    }
+    if (!(this.used & HintEvent.throw) && time + TIME_EPSILON >= THROW_DELAY) return "throw";
+    if (!(this.used & HintEvent.color) && time - this.firstThrowAt + TIME_EPSILON >= COLOR_DELAY) return "color";
+    return null;
+  }
+}

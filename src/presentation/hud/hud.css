@@ -1,0 +1,29 @@
+.zone-hud {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.zone-hud button {
+  padding: 0.35rem 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: #c8deeb;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.zone-hud button:hover,
+.zone-hud button[aria-expanded="true"] {
+  border-color: #466174;
+  background: #172b3a;
+}
+
+.zone-hud-separator { color: #8796a7; }
+
+.intro-active .zone-hud,
+.intro-active .zone-color { visibility: hidden; }
+
+.zone-color { font-variant-numeric: tabular-nums; }

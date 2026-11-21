@@ -136,6 +136,25 @@ test("respects initial visibility and starts a fresh timeline after a stop", () 
   expect(steps).toHaveLength(0);
 });
 
+test("a menu pause preserves the scene and never catches up time spent in the menu", () => {
+  const { scheduler, renderer, steps, orchestrator } = setup();
+  scheduler.frameAt(0);
+  scheduler.frameAt(STEP_MS * 1.5);
+  const before = renderer.cameraPositions.at(-1);
+
+  orchestrator.setSimulationPaused(true);
+  scheduler.frameAt(1000);
+  scheduler.frameAt(20_000);
+  expect(steps).toHaveLength(1);
+  expect(renderer.cameraPositions.slice(-2)).toEqual([before, before]);
+
+  orchestrator.setSimulationPaused(false);
+  scheduler.frameAt(30_000);
+  expect(steps).toHaveLength(1);
+  scheduler.frameAt(30_000 + STEP_MS);
+  expect(steps).toHaveLength(2);
+});
+
 test("keeps a jump tap pending through render frames without simulation steps", () => {
   const scheduler = new MemoryScheduler();
   const renderer = new MemoryRenderer();

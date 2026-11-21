@@ -1,5 +1,6 @@
 import { InputAction } from "@app/dto/input-state";
 import { RenderFrame } from "@app/dto/render-frame";
+import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
 import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
 import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality, type CalibrationSamples } from "@app/engine/quality-calibration";
@@ -11,7 +12,7 @@ import { LoadZone, type LoadedZone } from "@app/game/load-zone";
 import { ZoneAudio } from "@app/game/zone-audio";
 import { ZoneScene } from "@app/game/zone-scene";
 import { MAX_EXTRA_LIGHTS, SandboxScene } from "@app/game/sandbox-scene";
-import type { AudioOutput, MusicTrack } from "@app/ports/audio-output";
+import type { AudioOutput } from "@app/ports/audio-output";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { FixedStep } from "@domain/engine/sim/fixed-step";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
@@ -21,12 +22,12 @@ import { BrowserZoneAssets } from "@infra/browser/browser-zone-assets";
 import { BenchmarkRun } from "@infra/browser/benchmark-run";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
 import { canvasResolution } from "@infra/browser/canvas-resolution";
+import { GestureAudioOutput } from "@infra/browser/gesture-audio-output";
 import { KeyboardPointerInput } from "@infra/browser/keyboard-pointer-input";
 import { PerformanceClock } from "@infra/browser/performance-clock";
 import { QualityCache } from "@infra/browser/quality-cache";
 import { RafScheduler } from "@infra/browser/raf-scheduler";
 import { SandboxPointerInput } from "@infra/browser/sandbox-pointer-input";
-import { BrowserAudioOutput } from "@infra/webaudio/browser-audio-output";
 import { SPRITE_PASS } from "@infra/webgl2/gpu-pass-timer";
 import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer } from "@infra/webgl2/radiance-renderer";
@@ -36,8 +37,11 @@ import { SyncBenchmark } from "@infra/webgl2/rc/sync-benchmark";
 import { WebglRenderer } from "@infra/webgl2/webgl-renderer";
 import { DemoScreen } from "@ui/demo-screen";
 import type { PythonConsole } from "@ui/console/python-console";
+import { ZoneHints } from "@ui/hints/zone-hints";
+import { ZoneHud } from "@ui/hud/zone-hud";
+import { GameMenu } from "@ui/menu/game-menu";
 import { SandboxHud } from "@ui/sandbox-hud";
-import { ZoneHud } from "@ui/zone-hud";
+import { TitleScreen } from "@ui/title/title-screen";
 import { XRayPanel } from "@ui/xray/xray-panel";
 import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
 import zoneMaterials from "../assets/zones/zone1/material.png?url&no-inline";
@@ -45,6 +49,8 @@ import palette from "../content/materials.json";
 import player from "../content/player.json";
 import { version } from "../package.json";
 import "./demo.css";
+
+const QUALITY_RESUME_DELAY_MS = 2500;
 
 function readInteger(params: URLSearchParams, key: string, fallback: number, min: number, max: number): number {
   const raw = params.get(key);
@@ -86,16 +92,18 @@ function startCore(screen: DemoScreen, context: GlContext): void {
   new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame).start();
 }
 
-function mountPythonConsole(screen: DemoScreen, hud: SandboxHud, game: ZoneScene): () => boolean {
+function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, game: ZoneScene, available: () => boolean) {
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "~ Консоль";
+  button.textContent = "~ Python";
+  button.setAttribute("aria-label", "~ Python (~ Консоль)");
   button.setAttribute("aria-controls", "python-console");
   button.setAttribute("aria-expanded", "false");
-  hud.panel.append(button);
+  hud.append(button);
   let open = false;
   let loading = false;
   let panel: PythonConsole | undefined;
+  let commands: ApplyScriptCommands | undefined;
 
   const show = (next: boolean): void => {
     open = next;
@@ -113,28 +121,27 @@ function mountPythonConsole(screen: DemoScreen, hud: SandboxHud, game: ZoneScene
       import("@ui/console/python-console"),
     ]).then(([{ createScriptRuntime }, { ApplyScriptCommands }, { PythonConsole }]) => {
       const runtime = createScriptRuntime();
-      const commands = new ApplyScriptCommands(runtime, game.world.width, game.world.height,
+      commands = new ApplyScriptCommands(runtime, game.world.width, game.world.height,
         BLOCK_SIZE, game.applyScriptCommand);
       game.beginScriptStep = commands.beginStep;
       panel = new PythonConsole(screen.stage, runtime, commands, () => show(false));
       panel.show(open);
     }).catch((error) => {
       show(false);
-      button.textContent = "~ Консоль · повторить";
       console.warn("Не удалось открыть консоль", error);
     }).finally(() => { loading = false; });
   };
 
-  button.addEventListener("click", () => show(!open));
+  button.addEventListener("click", () => { if (available()) show(!open); });
   window.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (event.isComposing || !available()) return;
     const action = actionForCode(event.code);
     const toggle = !event.ctrlKey && !event.altKey && !event.metaKey
       && (action === InputAction.toggleConsole || event.key === "ё" || event.key === "Ё");
-    if (toggle || (open && action === InputAction.menu)) {
+    if (toggle) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) show(toggle && !open);
+      if (!event.repeat) show(!open);
     } else if (open && event.ctrlKey && event.code === "KeyC" && panel?.interrupt()) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -143,12 +150,12 @@ function mountPythonConsole(screen: DemoScreen, hud: SandboxHud, game: ZoneScene
       event.stopImmediatePropagation();
     }
   }, true);
-  return () => open;
+  return { isOpen: () => open, close: () => show(false), reset: () => commands?.reset() };
 }
 
 function startRadiance(
   screen: DemoScreen, context: GlContext, params: URLSearchParams, zone: LoadedZone | null,
-  musicTracks?: Readonly<Record<MusicTrack, string>>,
+  audio: AudioOutput | null, title: TitleScreen | null,
 ): void {
   const { canvas } = screen;
   const rendererName = context.capabilities.renderer;
@@ -170,9 +177,10 @@ function startRadiance(
   const extraLights = recording ? 19 : readInteger(params, "lights", 0, 0, MAX_EXTRA_LIGHTS);
   const requestedSeconds = readInteger(params, "seconds", 60, 1, 60);
   const seconds = zone ? requestedSeconds : Math.max(4, requestedSeconds);
-  let consoleOpen: (() => boolean) | undefined;
-  const game = zone ? new ZoneScene(zone, player, recording ? null : new KeyboardPointerInput(canvas, () => consoleOpen?.() ?? false),
-                                  seed, recording ? seconds : 0) : null;
+  let consolePanel: ReturnType<typeof mountPythonConsole> | undefined;
+  const overlaysAvailable = (): boolean => !title?.visible && !menu?.isOpen;
+  const game = zone ? new ZoneScene(zone, player, recording ? null : new KeyboardPointerInput(canvas,
+    () => !overlaysAvailable() || (consolePanel?.isOpen() ?? false)), seed, recording ? seconds : 0) : null;
   const sandbox = game ? null
     : new SandboxScene(recording ? null : new SandboxPointerInput(canvas), seed, extraLights, recording);
   const scene = game ?? sandbox!;
@@ -201,31 +209,38 @@ function startRadiance(
     scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity,
     zone?.liquid, game !== null && !recording);
   const xrayState = new XRay(renderer);
-  const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
-  const zoneHud = game && !recording ? new ZoneHud(screen.stage) : null;
-  if (game && !recording) {
-    const audio: AudioOutput = new BrowserAudioOutput(musicTracks ?? {});
-    audio.setTrack(params.get("music") === "dawn" ? "dawn" : "cave");
-    game.audio = new ZoneAudio(audio, renderer, game.zone.definition.id, seed);
-    screen.controls.append(" · M — звук");
-    window.addEventListener("keydown", (event) => {
-      if (event.isTrusted && !event.repeat && !event.isComposing && document.activeElement === canvas) audio.start();
-    }, true);
-    canvas.addEventListener("pointerdown", (event) => {
-      if (event.isTrusted && event.button === 0 && event.pointerType === "mouse") audio.start();
-    });
-    canvas.addEventListener("click", (event) => {
-      if (event.isTrusted) audio.start();
-    });
-    const updateAudioVisibility = (): void => {
-      if (document.hidden) audio.pause();
-      else audio.resume();
-    };
-    document.addEventListener("visibilitychange", updateAudioVisibility);
-    updateAudioVisibility();
-    consoleOpen = mountPythonConsole(screen, hud, game);
+  const menu = game && !recording ? new GameMenu(screen, toggleMenu, () => {
+    consolePanel?.reset();
+    game.restart();
+    renderer.resetLightingHistory();
+    setMenuOpen(false);
+  }) : null;
+  const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game, menu?.settings);
+  const zoneHud = menu ? new ZoneHud(screen.stage, hud.panel) : null;
+  const hints = menu ? new ZoneHints(screen.stage) : null;
+  const zoneAudio = game && audio ? new ZoneAudio(audio, renderer, game.zone.definition.id, seed) : null;
+  const syncAudioPause = (): void => {
+    if (document.hidden || menu?.isOpen) audio?.pause();
+    else audio?.resume();
+  };
+  if (game && zoneAudio && audio) {
+    game.audio = zoneAudio;
+    if (!title) {
+      window.addEventListener("keydown", (event) => {
+        if (event.isTrusted && !event.repeat && !event.isComposing && document.activeElement === canvas) audio.start();
+      }, true);
+      canvas.addEventListener("pointerdown", (event) => {
+        if (event.isTrusted && event.button === 0 && event.pointerType === "mouse") audio.start();
+      });
+      canvas.addEventListener("click", (event) => {
+        if (event.isTrusted) audio.start();
+      });
+    }
+    document.addEventListener("visibilitychange", syncAudioPause);
+    syncAudioPause();
   }
   let quality = initialQuality(step, clock.now());
+  let qualityReadyAt = 0;
   let calibrationSamples: CalibrationSamples = {};
   let active = false;
   let hasFrame = false;
@@ -240,6 +255,7 @@ function startRadiance(
     () => {
       hasFrame = true;
       hud.countFrame();
+      hints?.position(frame);
       if (bench) {
         bench.recordFrame(metrics.cpuMs, frame.emitterCount);
         if (bench.completed) loop.stop();
@@ -247,6 +263,22 @@ function startRadiance(
     },
     { clock, metrics },
   );
+  loop.setSimulationPaused(title?.visible ?? false);
+
+  function resetQualityAfterPause(): void {
+    metrics.resetCadence();
+    renderer.resetGpuSamples();
+    quality = { ...quality, overSince: null, underSince: null };
+    qualityReadyAt = clock.now() + QUALITY_RESUME_DELAY_MS;
+  }
+
+  function updateGameHud(): void {
+    if (!game || !zoneHud || !hints) return;
+    const finished = game.progress.finished;
+    zoneHud.update(game.selectedColor, finished, game.time);
+    hints.update(game.hints, !finished && overlaysAvailable());
+    hints.position(frame);
+  }
   const legacyBenchmark = legacySync
     ? new SyncBenchmark(renderer, frame, loop, readInteger(params, "k", 20, 1, 100), hud.showBenchmark)
     : null;
@@ -279,7 +311,7 @@ function startRadiance(
     }
     step = next;
     forceByte = byte;
-    hud.setQuality(QUALITY_STEPS[step], step);
+    hud.setQuality(QUALITY_STEPS[step], step, auto);
     scheduler.setPotatoCap(step === 4);
     resize();
     metrics.resetCadence();
@@ -384,11 +416,19 @@ function startRadiance(
   const refresh = () => {
     if (document.hidden) return;
     if (active && hasFrame && !prepared) prepare();
+    if (active && hasFrame && prepared && title?.visible && title.requested) {
+      title.dismiss();
+      loop.setSimulationPaused(false);
+      resetQualityAfterPause();
+      canvas.focus({ preventScroll: true });
+    }
     const now = clock.now();
-    const reliability = renderer.timerReliability;
-    const snapshot = metrics.snapshot(now, reliability === "reliable");
-    if (active && bench?.completed && !published) publish(bench, snapshot.refreshInterval);
-    if (active && auto && prepared && !bench?.completed) {
+    const liveCadence = !loop.isSimulationPaused && !game?.progress.finished && now >= qualityReadyAt;
+    const publishBenchmark = active && bench?.completed && !published;
+    const snapshot = liveCadence || publishBenchmark || xray.isOpen
+      ? metrics.snapshot(now, renderer.timerReliability === "reliable") : null;
+    if (publishBenchmark && snapshot) publish(bench, snapshot.refreshInterval);
+    if (active && auto && prepared && !bench?.completed && liveCadence && snapshot) {
       if (snapshot.frameP95 !== null) {
         const higher = Math.max(0, step - 1) as QualityStep;
         const next = qualityPolicy(quality, snapshot, now, {
@@ -402,15 +442,15 @@ function startRadiance(
       }
     }
     hud.refresh(now, renderer.format, scene.selectedColor, scene.bounceEnabled);
-    if (game && zoneHud) zoneHud.update(game.selectedColor, game.hint, game.progress.finished, game.time);
-    if (xray.isOpen) {
+    updateGameHud();
+    if (xray.isOpen && snapshot) {
       const canMeasure = active && hasFrame && (!legacyBenchmark || legacyBenchmark.complete) && (!recording || published);
       if (canMeasure && xrayState.needsAutoSync) measureXRay();
       xray.refresh(snapshot, canMeasure);
     }
   };
 
-  const xray = new XRayPanel(screen, hud.panel, xrayState,
+  const xray = new XRayPanel(screen, zoneHud?.panel ?? hud.panel, xrayState,
     { version: buildVersion, browser, renderer: rendererName },
     () => {
       if (active && hasFrame && bench?.completed) renderer.render(frame);
@@ -419,22 +459,64 @@ function startRadiance(
     () => {
       measureXRay();
       refresh();
-    });
+    }, () => overlaysAvailable() && !(consolePanel?.isOpen() ?? false));
 
-  hud.setQuality(QUALITY_STEPS[step], step);
+  function setMenuOpen(open: boolean): void {
+    if (!menu) return;
+    menu.show(open);
+    loop.setSimulationPaused(open);
+    if (!open) resetQualityAfterPause();
+    syncAudioPause();
+    if (open) menu.mute.checked = zoneAudio?.isMuted ?? false;
+    else canvas.focus({ preventScroll: true });
+    updateGameHud();
+  }
+
+  function toggleMenu(): void {
+    if (title?.visible) return;
+    if (consolePanel?.isOpen()) consolePanel.close();
+    else if (xray.isOpen) xray.close();
+    else if (menu) setMenuOpen(!menu.isOpen);
+  }
+
+  if (game && zoneHud && menu) {
+    consolePanel = mountPythonConsole(screen, zoneHud.panel, game, overlaysAvailable);
+    menu.mountToggle(zoneHud.panel);
+    zoneHud.addSeparators();
+    menu.mute.addEventListener("change", () => zoneAudio?.setMuted(menu.mute.checked));
+    menu.volume.addEventListener("input", () => zoneAudio?.setVolume(menu.volume.valueAsNumber / 100));
+    window.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.defaultPrevented || title?.visible) return;
+      const action = actionForCode(event.code);
+      if (action === InputAction.menu) {
+        event.preventDefault();
+        if (!event.repeat) toggleMenu();
+      } else if (action === InputAction.mute && menu.isOpen && !event.ctrlKey && !event.altKey && !event.metaKey
+          && !event.repeat && zoneAudio) {
+        event.preventDefault();
+        zoneAudio.toggleMute();
+        menu.mute.checked = zoneAudio.isMuted;
+      }
+    }, true);
+  }
+
+  hud.setQuality(QUALITY_STEPS[step], step, auto);
   hud.preset.addEventListener("change", () => {
     const next = parsePreset(hud.preset.value);
-    if (next && applyStep(presetStep(next), forceByte)) {
+    if (menu && hud.preset.value === "auto" && !auto) {
+      auto = selectAtStartup = true;
+      prepared = false;
+    } else if (next && applyStep(presetStep(next), forceByte)) {
       auto = selectAtStartup = false;
       legacyBenchmark?.restart();
     }
-    hud.preset.value = QUALITY_STEPS[step];
-    canvas.focus({ preventScroll: true });
+    hud.setQuality(QUALITY_STEPS[step], step, auto);
+    if (!menu?.isOpen) canvas.focus({ preventScroll: true });
   });
   hud.format.addEventListener("change", () => {
     if (applyStep(step, hud.format.value === "8")) legacyBenchmark?.restart();
     hud.format.value = forceByte ? "8" : "auto";
-    canvas.focus({ preventScroll: true });
+    if (!menu?.isOpen) canvas.focus({ preventScroll: true });
   });
   hud.material.addEventListener("change", () => {
     if (sandbox) sandbox.selectedMaterial = Number(hud.material.value);
@@ -442,8 +524,11 @@ function startRadiance(
   });
   document.addEventListener("visibilitychange", () => {
     bench?.resetFrameTime();
-    renderer.resetGpuSamples();
-    quality = { ...quality, overSince: null, underSince: null };
+    if (game && !recording && !document.hidden) resetQualityAfterPause();
+    else {
+      renderer.resetGpuSamples();
+      quality = { ...quality, overSince: null, underSince: null };
+    }
   });
   if (!recording) {
     new ResizeObserver(([entry]) => {
@@ -458,6 +543,7 @@ function startRadiance(
   renderer.onStateChange((state) => {
     const wasActive = active;
     active = state === "active";
+    if (state === "failed") title?.dismiss();
     screen.onStateChange(state);
     if (!active) {
       renderer.resetSyncTimings();
@@ -472,6 +558,7 @@ function startRadiance(
       bench?.resetFrameTime();
       quality = { ...quality, overSince: null, underSince: null };
     } else if (!wasActive) {
+      if (game && !recording) resetQualityAfterPause();
       if (!bench?.started && !hasFrame) prepared = false;
       if (!bench?.completed) loop.start();
       else renderer.render(frame);
@@ -486,31 +573,48 @@ const params = new URLSearchParams(window.location.search);
 const core = params.get("demo") === "core" || window.location.search === "?lose=1";
 const sandbox = params.has("sandbox");
 const screen = new DemoScreen(formatVersion(buildVersion), core ? "core" : sandbox ? "sandbox" : "zone");
-const context = GlContext.create(screen.canvas);
+const hasZone = !core && !sandbox;
+const benchMode = params.get("bench");
+const audio = hasZone && benchMode !== "auto" && parsePreset(benchMode) === null
+  ? new GestureAudioOutput(async (context, players) => {
+    const { BrowserAudioOutput } = await import("@infra/webaudio/browser-audio-output");
+    return new BrowserAudioOutput(context, players);
+  }) : null;
+audio?.setTrack(params.get("music") === "dawn" ? "dawn" : "cave");
+const title = audio && !params.has("bench") && params.get("lose") !== "1" && params.get("skipintro") !== "1"
+  ? new TitleScreen(screen, formatVersion(buildVersion), () => audio.start()) : null;
+
 async function start(context: GlContext): Promise<void> {
-  let loadingZone = !core && !sandbox;
+  let loadingZone = hasZone;
   try {
-    const audioBench = params.get("bench");
-    const music = loadingZone && audioBench !== "auto" && parsePreset(audioBench) === null
-      ? import("@infra/webaudio/music-tracks").catch(() => undefined) : undefined;
     const zone = loadingZone
       ? await new LoadZone(new BrowserZoneAssets(zoneManifest, zoneMaterials), palette).execute()
       : null;
     loadingZone = false;
     if (core) startCore(screen, context);
-    else startRadiance(screen, context, params, zone, await music);
-    screen.canvas.focus({ preventScroll: true });
+    else startRadiance(screen, context, params, zone, audio, title);
+    if (!title?.visible) screen.canvas.focus({ preventScroll: true });
     if (params.get("lose") === "1") context.debugLoseContext();
   } catch (error) {
+    title?.dismiss();
+    audio?.pause();
     context.resources.destroy();
     console.error(error);
     screen.showError(loadingZone ? "Не удалось загрузить пещеру." : "Не удалось запустить WebGL 2.");
   }
 }
 
-if (context) {
-  if (!core && !sandbox) screen.controls.textContent = "Загрузка пещеры…";
-  void start(context);
-} else {
-  screen.showWebglUnavailable();
+function boot(): void {
+  const context = GlContext.create(screen.canvas);
+  if (context) {
+    if (hasZone && !title) screen.controls.textContent = "Загрузка пещеры…";
+    void start(context);
+  } else {
+    title?.dismiss();
+    audio?.pause();
+    screen.showWebglUnavailable();
+  }
 }
+
+if (title) window.requestAnimationFrame(() => { window.setTimeout(boot, 0); });
+else boot();

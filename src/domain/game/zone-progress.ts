@@ -24,6 +24,12 @@ export class ZoneProgress {
     this.checkpoint = zone.spawn;
   }
 
+  reset(): void {
+    this.checkpoint = this.zone.spawn;
+    this.atExit = this.finished = false;
+    this.respawns = 0;
+  }
+
   update(player: Player, interact: boolean): boolean {
     if (player.y > this.zone.height || player.blocked(player.x, player.y)) {
       player.reset(this.checkpoint);

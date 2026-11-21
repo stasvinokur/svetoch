@@ -11,13 +11,14 @@ export interface AudioMood {
 }
 
 export interface AudioOutput {
-  /** Call directly in a trusted user gesture. */
+  /** Request startup in a trusted user gesture. Loading may finish asynchronously. */
   start(): void;
   setTrack(track: MusicTrack): void;
   setMood(mood: AudioMood): void;
   /** Consume the reused batch synchronously. */
   playCues(cues: AudioCues): void;
   setMuted(muted: boolean): void;
+  setVolume(volume: number): void;
   pause(): void;
   resume(): void;
 }

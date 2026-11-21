@@ -8,7 +8,7 @@ def test_query_forces_low_and_limits_backbuffer(demo_url):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=WEBGL_ARGS)
         page = browser.new_page(viewport={"width": 1100, "height": 760}, device_scale_factor=3)
-        page.goto(f"{demo_url}?q=low&preset=medium")
+        page.goto(f"{demo_url}?q=low&preset=medium&skipintro=1")
         preset = page.get_by_label("Пресет")
         expect(preset).to_have_value("low")
         expect(preset).to_have_attribute("data-step", "2")

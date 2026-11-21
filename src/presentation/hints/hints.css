@@ -1,0 +1,34 @@
+.zone-hint {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #715236;
+  border-radius: 0.3rem;
+  background: #121922f2;
+  color: #ffe6c6;
+  font-size: clamp(0.72rem, 2vw, 0.88rem);
+  text-align: center;
+  width: max-content;
+  max-width: 28%;
+  transform: translate(-50%, calc(-100% - 0.85rem));
+  pointer-events: none;
+}
+
+.zone-direction {
+  inset: 0.75rem 0.75rem auto auto;
+  max-width: none;
+  color: #e8ffb8;
+  border-color: #506138;
+  transform: none;
+}
+
+.zone-hint-pulse { animation: hint-pulse 1.5s ease-in-out infinite alternate; }
+@keyframes hint-pulse {
+  from { border-color: #715236; }
+  to { border-color: #ffbd73; box-shadow: 0 0 0.9rem #ffab494c; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zone-hint-pulse { animation: none; }
+}

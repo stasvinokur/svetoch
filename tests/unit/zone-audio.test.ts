@@ -25,6 +25,7 @@ class MemoryAudio implements AudioOutput {
   readonly events: { kind: AudioCue; pan: number; note: number }[] = [];
   mood: AudioMood | undefined;
   muted = false;
+  volume = 1;
   track: MusicTrack = "cave";
   playing = false;
   firstFlare = 0;
@@ -35,6 +36,7 @@ class MemoryAudio implements AudioOutput {
   setTrack(track: MusicTrack): void { this.track = track; }
   setMood(mood: AudioMood): void { this.mood = mood; }
   setMuted(muted: boolean): void { this.muted = muted; }
+  setVolume(volume: number): void { this.volume = volume; }
   playCues(cues: AudioCues): void {
     for (let i = 0; i < cues.count; i++) {
       this.events.push({ kind: cues.kind[i], pan: cues.pan[i], note: cues.note[i] });
@@ -65,10 +67,13 @@ test("plans cues from actual scene steps and keeps fire proportional to distance
   const scene = new ZoneScene({ definition, world, terrain, materials: [], stone: 1, liquid: water },
     config, input, 2);
   scene.audio = new ZoneAudio(sound, light, definition.id, 13);
+  scene.audio.setVolume(0.4);
+  expect(sound.volume).toBe(0.4);
 
   input.pressed = InputAction.throw | InputAction.mute;
   scene.simulate(dt);
   expect(sound.muted).toBe(true);
+  expect(scene.audio.isMuted).toBe(true);
   expect(sound.events.map(({ kind }) => kind)).toEqual([AudioCue.throwFlare]);
   expect(sound.events[0].pan).toBeLessThan(0);
   expect(sound.firstFlare).toBeGreaterThan(0.8);
