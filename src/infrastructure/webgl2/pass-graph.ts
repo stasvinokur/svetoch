@@ -1,0 +1,30 @@
+import type { RenderFrame } from "@app/dto/render-frame";
+
+type RunPass = (frame: RenderFrame) => void;
+
+export interface PassTiming {
+  begin(name: string): void;
+  end(): void;
+}
+
+export class PassGraph {
+  private readonly passes: { name: string; run: RunPass }[] = [];
+
+  constructor(private readonly timing?: PassTiming) {}
+
+  add(name: string, run: RunPass): void {
+    this.passes.push({ name, run });
+  }
+
+  run(frame: RenderFrame): void {
+    for (let index = 0; index < this.passes.length; index++) {
+      const pass = this.passes[index];
+      this.timing?.begin(pass.name);
+      try {
+        pass.run(frame);
+      } finally {
+        this.timing?.end();
+      }
+    }
+  }
+}
