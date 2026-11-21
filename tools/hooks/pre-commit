@@ -17,6 +17,6 @@ run_check() {
     fi
 }
 
-run_check privacy-check uv run --frozen tools/privacy_check.py
+run_check privacy-check uv run --frozen tools/privacy_check.py --staged
 run_check check_boundaries uv run --frozen tools/check_boundaries.py
 run_check typecheck pnpm typecheck

@@ -38,10 +38,12 @@ function addRow(table, label, values, result) {
 
 function inspectEnvironment() {
   const page = new URL(location.href);
-  page.search = "";
+  let url = page.protocol;
+  if (page.protocol === "http:" || page.protocol === "https:") url = page.origin + page.pathname;
+  if (page.protocol === "file:") url = "local file";
   const environment = {
     checkedAt: new Date().toISOString(),
-    url: page.href,
+    url,
     userAgent: navigator.userAgent,
   };
   const extensions = [

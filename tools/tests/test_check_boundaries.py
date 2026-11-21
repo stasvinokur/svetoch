@@ -42,6 +42,72 @@ def test_forbidden_import(tmp_path, path, source, rule):
     assert "→" in str(violations[0])
 
 
+@pytest.mark.parametrize("path", ["src/domain/engine/world.ts", "src/application/game/start.ts"])
+@pytest.mark.parametrize(("source", "detail"), [
+    ('import { loadPyodide } from "pyodide"', "pyodide"),
+    ('import type { Vector } from "three"', "three"),
+    ('export * from "fixture-package"', "fixture-package"),
+    ('import fixture = require("fixture-package")', "fixture-package"),
+    ('import(name)', "computed import() target"),
+    ('import("./" + name)', "computed import() target"),
+    ('import(`./${name}`)', "computed import() target"),
+    ('import.meta.glob("./*.ts")', "import.meta.glob target"),
+    ('import.meta["glob"]("./*.ts")', "import.meta.glob target"),
+    ('export { fixture } from "../../../outside"', "../../../outside"),
+    ('import "@domain/../../outside"', "@domain/../../outside"),
+])
+def test_inner_import_must_resolve_to_layer(tmp_path, path, source, detail):
+    write_source(tmp_path, path, "// module under test\n" + source)
+    [violation] = check_boundaries.check_project(tmp_path)
+    assert (violation.path, violation.line, violation.rule) == (path, 2, "unresolved-import")
+    assert detail in violation.detail
+
+
+@pytest.fixture
+def project_with_dev_packages(tmp_path):
+    write_source(tmp_path, "package.json", '{"devDependencies": {"pyodide": "1.0.0", "@test/fixture": "1.0.0"}}')
+    return tmp_path
+
+
+@pytest.mark.parametrize(("path", "source"), [
+    ("src/infrastructure/pyodide/runtime.ts", 'import { loadPyodide } from "pyodide"'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import("pyodide/pyodide.mjs")'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import "pyodide?url"'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import "pyodide/pyodide.mjs?raw=invalid"'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import "pyodide/pyodide.mjs?worker"'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import "pyodide/pyodide.mjs?worker&url"'),
+    ("src/presentation/title/view.ts", 'export { helper } from "@test/fixture/util"'),
+    ("src/presentation/title/view.ts", 'import { type Thing, helper } from "@test/fixture"'),
+    ("src/presentation/title/view.ts", 'import { type as alias } from "@test/fixture"'),
+    ("src/presentation/title/view.ts", 'import "pyodide/pyodide.asm.wasm?raw"'),
+    ("src/main.ts", 'import "pyodide"'),
+    ("src/main.ts", 'import "pyodide/pyodide.asm.wasm?url"'),
+])
+def test_runtime_import_from_dev_packages(project_with_dev_packages, path, source):
+    write_source(project_with_dev_packages, path, source)
+    [violation] = check_boundaries.check_project(project_with_dev_packages)
+    assert (violation.path, violation.line, violation.rule) == (path, 1, "dev-package-import")
+
+
+@pytest.mark.parametrize(("path", "source"), [
+    ("src/domain/engine/sim/start.ts", 'import type { State } from "@domain/engine/sim/state"'),
+    ("src/domain/game/start.ts", 'export { step } from "../engine/sim/step"'),
+    ("src/application/game/start.ts", 'import(`@app/ports/clock`)'),
+    ("src/application/game/start.ts", 'const start = 1; export { start }; export type Start = number;'),
+    ("src/application/game/start.ts", 'const start = { import: () => 1 }; start.import();'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import path from "pyodide/pyodide.asm.wasm?url&no-inline"'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import text from "@test/fixture/notice.txt?raw"'),
+    ("src/infrastructure/pyodide/runtime.ts", 'import type { PyodideInterface } from "pyodide"'),
+    ("src/presentation/title/view.ts", 'export type { Thing } from "@test/fixture"'),
+    ("src/presentation/title/view.ts", 'import { type Thing, type Other } from "@test/fixture"'),
+    ("src/presentation/title/view.ts", 'import "@ui/hud/view"'),
+    ("src/main.ts", 'import "@infra/pyodide/runtime"; import "@ui/title/view";'),
+])
+def test_allowed_module_references(project_with_dev_packages, path, source):
+    write_source(project_with_dev_packages, path, source)
+    assert check_boundaries.check_project(project_with_dev_packages) == []
+
+
 @pytest.mark.parametrize("path", [
     "src/domain/engine/world/world.ts",
     "src/domain/game/entities/player.ts",

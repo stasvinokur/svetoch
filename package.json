@@ -15,7 +15,7 @@
     "probe": "uv run --frozen tools/probe_host.py",
     "package": "uv run --frozen tools/package.py",
     "smoke": "uv run --frozen tools/smoke.py",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.core.json",
     "test": "vitest run",
     "e2e": "uv run --frozen pytest tests/e2e",
     "check": "pnpm typecheck && pnpm test && pnpm build && uv run --frozen pytest && uv run --frozen tools/check_boundaries.py && uv run --frozen tools/privacy_check.py"

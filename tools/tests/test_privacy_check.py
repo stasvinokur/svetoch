@@ -42,10 +42,52 @@ def test_private_data(tmp_path, fragments, rule):
     assert privacy_check.check_project(tmp_path) == [privacy_check.Violation("notes.txt", 2, rule)]
 
 
-@pytest.mark.parametrize("domain", ["users.noreply.github.com", "example.com", "example.org", "example.net"])
-def test_allowed_email(tmp_path, domain):
-    (tmp_path / "metadata.txt").write_text("contact: fixture@" + domain.upper(), encoding="utf-8")
-    assert privacy_check.check_project(tmp_path) == []
+@pytest.mark.parametrize(("path", "domain"), [
+    ("metadata.txt", "users.noreply.github.com"),
+    ("tests/unit/source.test.ts", "example.com"),
+    ("tests/e2e/test_fixture.py", "example.net"),
+    ("tools/tests/test_fixture.py", "example.org"),
+    ("tools/tests/test_fixture.py", "example.test"),
+])
+def test_allowed_email(path, domain):
+    assert privacy_check.check_text(path, "contact: fixture@" + domain.upper()) == []
+
+
+@pytest.mark.parametrize(("path", "domain"), [
+    ("metadata.txt", "example.com"),
+    ("src/library.ts", "example.org"),
+    ("tools/tests/test_fixture.py", "sub.example.com"),
+    ("tests/e2e/test_fixture.py", "example.com.invalid"),
+    ("tests/e2e/test_fixture.py", "mail.invalid"),
+    ("metadata.txt", "users.noreply.github.com.invalid"),
+])
+def test_forbidden_email(path, domain):
+    assert privacy_check.check_text(path, "contact: fixture@" + domain) == [
+        privacy_check.Violation(path, 1, "email"),
+    ]
+
+
+@pytest.mark.parametrize(("path", "source"), [
+    ("source.ts", 'const token = "{value}";'),
+    ("source.ts", "const secret = '{value}';"),
+    ("source.ts", 'const api_key: string = "{value}";'),
+    ("source.js", "const password = `{value}`;"),
+    ("source.py", 'APIKEY = "{value}"'),
+    ("source.py", 'token: str = "{value}"'),
+    ("config.json", '{{"upload_token": "{value}"}}'),
+    ("config.json", '{{"token":\n  "{value}"}}'),
+    ("config.yaml", "password: {value} # fixture"),
+    ("config.yml", "'secret': '{value}'"),
+])
+def test_secret_assignment(path, source):
+    content = "\n" + source.format(value="AbCd_89-" * 3)
+    assert privacy_check.check_text(path, content) == [privacy_check.Violation(path, 2, "secret-assignment")]
+
+
+def test_hashes_and_short_values_are_allowed():
+    digest = "a1" * 32
+    content = f'{{"asset": "assets/scene.{digest}.js", "sha256": "{digest}", "token": "{"a" * 23}"}}'
+    assert privacy_check.check_text("manifest.json", content) == []
 
 
 @pytest.mark.parametrize("directory", [

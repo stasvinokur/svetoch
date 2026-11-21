@@ -26,6 +26,7 @@ ALLOWED_IMPORTS = {
 }
 COMPOSITION_ROOT = "src/main.ts"
 SOURCE_EXTENSIONS = {".ts", ".tsx", ".js", ".mjs"}
+ASSET_QUERY = re.compile(r"(?:url|raw)(?:&(?:inline|no-inline))?")
 
 BROWSER_GLOBALS = frozenset("""
     window document navigator
@@ -76,6 +77,13 @@ class Token:
     kind: str
     value: str
     line: int
+
+
+@dataclass(frozen=True)
+class ModuleReference:
+    specifier: str | None
+    type_only: bool = False
+    unresolved: str = "computed import() target"
 
 
 @dataclass(frozen=True)
@@ -177,33 +185,60 @@ def token_at(tokens: list[Token], index: int) -> Token:
     return Token("", "", 0)
 
 
-def module_specifier(tokens: list[Token], index: int) -> str | None:
-    """Read side-effect imports, literal dynamic imports and import/export clauses."""
+def call_specifier(tokens: list[Token], opening: int) -> str | None:
+    argument = token_at(tokens, opening + 1)
+    end = token_at(tokens, opening + 2)
+    if argument.kind == "string" and end.kind == "symbol" and end.value in {")", ","}:
+        return decode_escapes(argument.value)
+    return None
+
+
+def module_reference(tokens: list[Token], index: int) -> ModuleReference | None:
+    """Distinguish module references from declarations that only export local names."""
     keyword = tokens[index].value
     cursor = index + 1
     first = token_at(tokens, cursor)
     if keyword == "import":
         if first.kind == "string":
-            return decode_escapes(first.value)
+            return ModuleReference(decode_escapes(first.value))
         if first.value == "(":
-            argument = token_at(tokens, cursor + 1)
-            end = token_at(tokens, cursor + 2)
-            if argument.kind == "string" and end.value in {")", ","}:
-                return decode_escapes(argument.value)
+            return ModuleReference(call_specifier(tokens, cursor))
+        if first.value == "." and token_at(tokens, cursor + 1).value == "meta":
+            access = token_at(tokens, cursor + 2).value
+            member = token_at(tokens, cursor + 3)
+            if (access in {".", "?."} and member.value in {"glob", "globEager"}) or (
+                access == "[" and member.kind == "string" and decode_escapes(member.value) in {"glob", "globEager"}
+            ):
+                return ModuleReference(None, unresolved="import.meta.glob target")
             return None
 
-    if first.value == "type" and token_at(tokens, cursor + 1).value not in {"from", ","}:
+    type_only = first.value == "type" and token_at(tokens, cursor + 1).value not in {"from", ",", "="}
+    if type_only:
         cursor += 1
-    if keyword == "import" and token_at(tokens, cursor).kind == "word":
+    has_default = keyword == "import" and token_at(tokens, cursor).kind == "word"
+    if has_default:
         cursor += 1
+        if [token.value for token in tokens[cursor:cursor + 3]] == ["=", "require", "("]:
+            return ModuleReference(call_specifier(tokens, cursor + 2), type_only)
         if token_at(tokens, cursor).value == ",":
             cursor += 1
 
     clause = token_at(tokens, cursor)
     if clause.kind == "symbol" and clause.value == "{":
         cursor += 1
+        has_specifiers = False
+        all_type_only = True
         while cursor < len(tokens) and (tokens[cursor].kind, tokens[cursor].value) != ("symbol", "}"):
-            cursor += 1
+            start = cursor
+            while cursor < len(tokens) and (tokens[cursor].kind != "symbol" or tokens[cursor].value not in {",", "}"}):
+                cursor += 1
+            has_specifiers = True
+            # `type as Alias` imports a value named `type`.
+            all_type_only &= (tokens[start].value == "type" and cursor - start > 1
+                              and (tokens[start + 1].value != "as" or cursor - start != 3))
+            if token_at(tokens, cursor).value == ",":
+                cursor += 1
+        type_only |= not has_default and has_specifiers and all_type_only
         cursor += 1
     elif clause.kind == "symbol" and clause.value == "*":
         cursor += 1
@@ -214,7 +249,7 @@ def module_specifier(tokens: list[Token], index: int) -> str | None:
 
     source = token_at(tokens, cursor + 1)
     if token_at(tokens, cursor).value == "from" and source.kind == "string":
-        return decode_escapes(source.value)
+        return ModuleReference(decode_escapes(source.value), type_only)
     return None
 
 
@@ -225,7 +260,7 @@ def layer_of(path: str) -> str | None:
         prefix = f"src/{layer}"
         if path == prefix or path.startswith(prefix + "/"):
             return layer
-    if path.startswith("src/"):
+    if path == "src" or path.startswith("src/"):
         return "src"
     return None
 
@@ -241,6 +276,21 @@ def imported_layer(source: str, specifier: str) -> str | None:
     if specifier.startswith("/src/"):
         return layer_of(posixpath.normpath(specifier.lstrip("/")))
     return None
+
+
+def dev_package_import(specifier: str, dev_packages: frozenset[str], layer: str | None) -> bool:
+    path, _, query = specifier.partition("#")[0].partition("?")
+    segments = path.split("/")
+    package_end = 2 if path.startswith("@") else 1
+    package = "/".join(segments[:package_end])
+    asset_path = segments[package_end:]
+    if package not in dev_packages:
+        return False
+    return not (
+        layer == "infrastructure" and asset_path
+        and all(segment not in {"", ".", ".."} for segment in asset_path)
+        and ASSET_QUERY.fullmatch(query)
+    )
 
 
 def is_browser_name(value: str) -> bool:
@@ -271,55 +321,73 @@ def browser_reference(tokens: list[Token], index: int) -> str | None:
     return None
 
 
-def check_source(path: str, source: str) -> list[Violation]:
+def check_source(path: str, source: str, dev_packages: frozenset[str] = frozenset()) -> list[Violation]:
     layer = layer_of(path)
     tokens = tokenize(source, jsx=path.endswith(".tsx"))
     violations = []
     for index, token in enumerate(tokens):
         if token.kind != "word":
             continue
-        if token.value in {"import", "export"} and token_at(tokens, index - 1).value not in {".", "?."}:
-            specifier = module_specifier(tokens, index)
-            target = imported_layer(path, specifier) if specifier is not None else None
-            if target == "infrastructure" and layer not in {COMPOSITION_ROOT, "infrastructure"}:
-                violations.append(Violation(
-                    path, token.line, "infrastructure-import",
-                    f"{layer} → {specifier}; import infrastructure from src/main.ts or infrastructure",
-                ))
-            elif target is not None and layer in ALLOWED_IMPORTS and target not in ALLOWED_IMPORTS[layer]:
-                violations.append(Violation(
-                    path, token.line, "layer-import", f"{layer} → {target} ({specifier})",
-                ))
         if layer in APPLICATION_LAYERS:
             if name := browser_reference(tokens, index):
                 violations.append(Violation(
                     path, token.line, "browser-global", f"{name} is forbidden in {layer}",
                 ))
+        if token.value not in {"import", "export"} or token_at(tokens, index - 1).value in {".", "?."}:
+            continue
+        reference = module_reference(tokens, index)
+        if reference is None:
+            continue
+        specifier = reference.specifier
+        target = imported_layer(path, specifier) if specifier is not None else None
+        if target is None and layer in APPLICATION_LAYERS:
+            detail = reference.unresolved if specifier is None else f"module {specifier!r}"
+            violations.append(Violation(
+                path, token.line, "unresolved-import", f"{layer} → {detail}; expected a target in a known layer",
+            ))
+        elif target == "infrastructure" and layer not in {COMPOSITION_ROOT, "infrastructure"}:
+            violations.append(Violation(
+                path, token.line, "infrastructure-import",
+                f"{layer} → {specifier}; import infrastructure from src/main.ts or infrastructure",
+            ))
+        elif target is not None and layer in ALLOWED_IMPORTS and target not in ALLOWED_IMPORTS[layer]:
+            violations.append(Violation(
+                path, token.line, "layer-import", f"{layer} → {target} ({specifier})",
+            ))
+        elif specifier is not None and not reference.type_only and dev_package_import(specifier, dev_packages, layer):
+            violations.append(Violation(
+                path, token.line, "dev-package-import",
+                f"{specifier!r} is a dev dependency and cannot be imported at runtime",
+            ))
     return violations
 
 
-def check_manifest(source: str) -> list[Violation]:
+def check_manifest(source: str) -> tuple[frozenset[str], list[Violation]]:
     path = "package.json"
     try:
         package = json.loads(source)
     except json.JSONDecodeError as error:
-        return [Violation(path, error.lineno, "package-json", error.msg)]
+        return frozenset(), [Violation(path, error.lineno, "package-json", error.msg)]
     if not isinstance(package, dict):
-        return [Violation(path, 1, "package-json", "expected a JSON object")]
+        return frozenset(), [Violation(path, 1, "package-json", "expected a JSON object")]
+    dev_dependencies = package.get("devDependencies", {})
+    if not isinstance(dev_dependencies, dict):
+        return frozenset(), [Violation(path, 1, "package-json", "devDependencies must be a JSON object")]
+    dev_packages = frozenset(dev_dependencies)
     if not package.get("dependencies"):
-        return []
+        return dev_packages, []
     key = re.search(r'"dependencies"\s*:', source)
     line = source.count("\n", 0, key.start()) + 1 if key else 1
-    return [Violation(path, line, "runtime-dependencies", "dependencies must be empty or absent")]
+    return dev_packages, [Violation(path, line, "runtime-dependencies", "dependencies must be empty or absent")]
 
 
 def check_project(root: Path) -> list[Violation]:
     manifest = root / "package.json"
-    violations = check_manifest(manifest.read_text(encoding="utf-8")) if manifest.exists() else []
+    dev_packages, violations = check_manifest(manifest.read_text(encoding="utf-8") if manifest.exists() else "{}")
     for source in sorted((root / "src").rglob("*")):
         if source.suffix in SOURCE_EXTENSIONS and not source.is_symlink() and source.is_file():
             path = source.relative_to(root).as_posix()
-            violations.extend(check_source(path, source.read_text(encoding="utf-8")))
+            violations.extend(check_source(path, source.read_text(encoding="utf-8"), dev_packages))
     return violations
 
 
