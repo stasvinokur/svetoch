@@ -2,10 +2,11 @@ import { linearColor, type LinearColor } from "@domain/engine/lighting/color";
 import { PixelWorld } from "@domain/engine/world/pixel-world";
 import { MAX_CRYSTALS } from "@domain/game/crystals";
 import { Terrain } from "@domain/game/terrain";
-import type { HintKind, ZoneDefinition, ZoneMaterial, ZonePoint, ZoneRect } from "@domain/game/zone";
+import { BLOCK_SIZE, MAX_FORGE_ENTITIES, type HintKind, type ZoneDefinition, type ZoneMaterial,
+  type ZonePoint, type ZoneRect } from "@domain/game/zone";
 import type { ZoneAssetLoader } from "../ports/zone-assets";
 
-const HINTS: readonly HintKind[] = ["throw", "color", "jump", "action", "crystal"];
+const HINTS: readonly HintKind[] = ["throw", "color", "jump", "action", "crystal", "lever"];
 const MAX_WORLD_SIZE = 4096;
 const MAX_FIREFLIES = 1024;
 
@@ -26,6 +27,8 @@ export interface LoadedZone {
   readonly materials: readonly ZoneMaterial[];
   readonly stone: number;
   readonly liquid: number;
+  readonly lava?: number;
+  readonly iron?: number;
 }
 
 function invalid(field: string): never {
@@ -40,6 +43,12 @@ function object(value: unknown, field: string): Record<string, unknown> {
 function array(value: unknown, field: string): unknown[] {
   if (!Array.isArray(value)) invalid(field);
   return value;
+}
+
+function forgeEntities(value: unknown, field: string): unknown[] {
+  const entries = value === undefined ? [] : array(value, field);
+  if (entries.length > MAX_FORGE_ENTITIES) invalid(field);
+  return entries;
 }
 
 function number(value: unknown, field: string, min: number, max = Infinity): number {
@@ -126,6 +135,16 @@ function parseZone(value: unknown, materials: ReadonlySet<number>): ZoneDefiniti
     if (!materials.has(material)) invalid(`${field}.material`);
     return { ...rect(pool, field, width, height), material };
   });
+  const pendulums = forgeEntities(source.pendulums, "pendulums").map((entry, i) => {
+    const field = `pendulums[${i}]`;
+    const p = object(entry, field);
+    const length = number(p.length, `${field}.length`, 4 * BLOCK_SIZE, 24 * BLOCK_SIZE);
+    const amplitude = number(p.amplitude, `${field}.amplitude`, Number.MIN_VALUE, 60);
+    const period = number(p.period, `${field}.period`, 1, 30);
+    return { ...point(p, field, width, height), length, amplitude, period };
+  });
+  const levers = forgeEntities(source.levers, "levers").map((entry, i) =>
+    point(entry, `levers[${i}]`, width, height));
   let total = 0;
   const fireflies = array(source.fireflies, "fireflies").map((entry, i) => {
     const field = `fireflies[${i}]`;
@@ -147,7 +166,8 @@ function parseZone(value: unknown, materials: ReadonlySet<number>): ZoneDefiniti
     if (!kind) invalid(`${field}.kind`);
     return { ...rect(hint, field, width, height), kind };
   });
-  return { id, title, width, height, spawn, exit, checkpoints, lights, crystals, pools, fireflies, hints };
+  return { id, title, width, height, spawn, exit, checkpoints, lights, crystals, pools, fireflies, hints,
+    pendulums, levers };
 }
 
 export class LoadZone {
@@ -167,8 +187,13 @@ export class LoadZone {
 
     const stone = this.palette.find((entry) => entry.name === "stone")?.id;
     const liquid = this.palette.find((entry) => entry.name === "glowing_liquid")?.id;
+    const lava = this.palette.find((entry) => entry.name === "lava")?.id;
+    const iron = this.palette.find((entry) => entry.name === "iron" && entry.occluder && !entry.solid)?.id;
     if (stone === undefined || liquid === undefined || !ids.has(0)) {
       throw new Error("В палитре зоны отсутствуют воздух, камень или светящаяся жидкость");
+    }
+    if (definition.pendulums?.length && iron === undefined) {
+      throw new Error("Для маятника требуется железо, перекрывающее свет без коллизии");
     }
     const materials: ZoneMaterial[] = [];
     for (const entry of this.palette) {
@@ -182,6 +207,6 @@ export class LoadZone {
     for (let i = 0; i < materials.length; i++) materials[i] ??= materials[stone];
     const world = new PixelWorld(width, height);
     world.pixels.set(assets.pixels);
-    return { definition, world, terrain: new Terrain(world, materials), materials, stone, liquid };
+    return { definition, world, terrain: new Terrain(world, materials), materials, stone, liquid, lava, iron };
   }
 }

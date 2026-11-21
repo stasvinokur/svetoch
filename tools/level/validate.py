@@ -1,10 +1,10 @@
 """Entity placement and reachability on the authored block grid."""
 
 from collections import deque
-from math import ceil, floor, sqrt
+from math import ceil, cos, floor, radians, sin, sqrt
 import re
 
-from .format import Crystal, Entities, LevelError, Material, PlayerPhysics, Point, Pool, Raster, Rect
+from .format import Crystal, Entities, LevelError, Material, Pendulum, PlayerPhysics, Point, Pool, Raster, Rect
 
 
 EPSILON = 1e-8
@@ -18,6 +18,12 @@ class CollisionGrid:
         solid = layout.pixels.translate(flags)
         self.rows = tuple(solid[start:start + self.width] for start in range(0, len(solid), self.width))
         self.supports = tuple(self._support_spans(row, half_width) for row in self.rows)
+        obstacles = layout.pixels.translate(bytes(
+            solid_flag or int(index in materials and materials[index].name == "lava")
+            for index, solid_flag in enumerate(flags)
+        ))
+        self.obstacles = tuple(obstacles[start:start + self.width]
+                               for start in range(0, len(obstacles), self.width))
 
     @staticmethod
     def _support_spans(row: bytes, half_width: float) -> list[tuple[float, float]]:
@@ -30,17 +36,20 @@ class CollisionGrid:
                 spans.append((left, right))
         return spans
 
-    def overlaps_solid(self, left: float, top: float, right: float, bottom: float) -> bool:
+    def _overlaps(self, rows, left: float, top: float, right: float, bottom: float) -> bool:
         x0, x1 = floor(left + EPSILON), ceil(right - EPSILON)
         y0, y1 = floor(top + EPSILON), ceil(bottom - EPSILON)
-        return any(self.rows[y].find(b"\x01", x0, x1) >= 0 for y in range(y0, y1))
+        return any(rows[y].find(b"\x01", x0, x1) >= 0 for y in range(y0, y1))
+
+    def overlaps_solid(self, left: float, top: float, right: float, bottom: float) -> bool:
+        return self._overlaps(self.rows, left, top, right, bottom)
 
     def fits(self, point: Point, half_width: float, height: float) -> bool:
         left, right, top = point.x - half_width, point.x + half_width, point.y - height
         return (
             left >= -EPSILON and right <= self.width + EPSILON
             and top >= -EPSILON and point.y <= self.height + EPSILON
-            and not self.overlaps_solid(left, top, right, point.y)
+            and not self._overlaps(self.obstacles, left, top, right, point.y)
         )
 
     def support_at(self, point: Point) -> tuple[float, float] | None:
@@ -72,7 +81,7 @@ class CollisionGrid:
             low, high = sorted((foot_y(lo), foot_y(hi)))
             if lo < apex < hi:
                 low = foot_y(apex)
-            if self.overlaps_solid(col, low - height, col + 1, high):
+            if self._overlaps(self.obstacles, col, low - height, col + 1, high):
                 return False
         return True
 
@@ -85,6 +94,10 @@ def validate_entities(layout: Raster, materials: dict[int, Material],
                       entities: Entities, player: PlayerPhysics) -> None:
     half_width = player.width / 2
     grid = CollisionGrid(layout, materials, half_width)
+    if entities.pendulums and not any(
+        material.name == "iron" and material.occluder and not material.solid for material in materials.values()
+    ):
+        raise LevelError("pendulums need non-solid, occluding iron")
     named_entities = [
         (f"{key}[{index}]", entity)
         for key, group in entities.groups()
@@ -108,11 +121,20 @@ def validate_entities(layout: Raster, materials: dict[int, Material],
                     raise LevelError(f"{name} needs an emissive material at {_location(point)}")
         elif name in markers:
             if not grid.fits(point, half_width, player.height):
-                raise LevelError(f"{name} player hitbox outside the zone or in solid material at {_location(point)}")
+                raise LevelError(f"{name} player hitbox outside the zone or in solid material or lava at {_location(point)}")
         elif isinstance(point, Crystal) and materials[layout.at(floor(point.x), floor(point.y))].occluder:
             raise LevelError(f"{name} inside occluding material at {_location(point)}")
         elif grid.rows[floor(point.y)][floor(point.x)]:
             raise LevelError(f"{name} inside solid material at {_location(point)}")
+        elif isinstance(point, Pendulum):
+            # Three blocks cover the rotated hammer head at either end of the sweep.
+            angle = radians(point.amplitude)
+            side = point.length * sin(angle) + 3
+            top = min(point.y - 0.5, point.y + point.length * cos(angle) - 3)
+            if top < 0 or point.x < side or point.x + side > grid.width or point.y + point.length + 3 > grid.height:
+                raise LevelError(f"{name} sweep outside the zone at {_location(point)}")
+        elif name.startswith("levers[") and grid.obstacles[floor(point.y)][floor(point.x)]:
+            raise LevelError(f"{name} inside lava at {_location(point)}")
 
     remaining = _unreachable(grid, player, entities.spawn, {point for _, point in required})
     if remaining:

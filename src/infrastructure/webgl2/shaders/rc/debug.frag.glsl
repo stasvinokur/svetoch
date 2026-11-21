@@ -8,6 +8,8 @@ out vec4 oScreen;
 const int ALBEDO = 0;
 const int DISTANCE = 2;
 const int CASCADE = 3;
+const int JUMP = 4;
+const int NORMALS = 5;
 
 vec3 srgb(vec3 color) {
   return mix(1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, 12.92 * color,
@@ -56,8 +58,21 @@ void main() {
   }
 
   vec2 pixel = screenPixel / uOutput * VIEW + uViewOffset;
-  if (uMode == DISTANCE) pixel /= float(JFA_SCALE);
+  if (uMode == DISTANCE || uMode == JUMP) pixel /= float(JFA_SCALE);
   vec4 value = texelFetch(uTexture, clamp(ivec2(pixel), ivec2(0), size - 1), 0);
+  if (uMode == JUMP) {
+    ivec2 seed = unpackSeed(value);
+    vec3 hue = 0.56 + 0.33 * cos(vec3(0.0, 2.094, 4.189) + dot(vec2(seed), vec2(0.079, 0.133)));
+    oScreen = vec4(seed.x < 0 ? vec3(0.04, 0.06, 0.08) : hue, 1.0);
+    return;
+  }
+  if (uMode == NORMALS) {
+    vec2 normal = (value.rg * 255.0 - 128.0) / 127.0;
+    // Emitter disks pack a backdrop address into RG.
+    if (value.b > 0.49 || value.a < 0.5) normal = vec2(0.0);
+    oScreen = vec4(normal * 0.5 + 0.5, 1.0 - min(1.0, length(normal)), 1.0);
+    return;
+  }
   vec3 color = uMode == ALBEDO ? srgb(value.rgb)
     : uMode == DISTANCE ? distanceColor(unpackDistance(value))
     : toneMap(decodeRay(value).rgb);

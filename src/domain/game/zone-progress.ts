@@ -1,4 +1,5 @@
 import type { Player } from "./player";
+import type { Terrain } from "./terrain";
 import type { ZoneDefinition, ZonePoint, ZoneRect } from "./zone";
 
 const TOUCH_X = 12;
@@ -12,6 +13,11 @@ function touches(player: Player, point: ZonePoint, width: number, height: number
 
 export function overlaps(x: number, y: number, rect: ZoneRect): boolean {
   return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+}
+
+export function touchesLava(player: Player, terrain: Terrain, material: number): boolean {
+  return terrain.contains(player.x - player.halfWidth, player.y - player.height,
+    player.x + player.halfWidth, player.y + 0.05, material);
 }
 
 export class ZoneProgress {
@@ -30,8 +36,8 @@ export class ZoneProgress {
     this.respawns = 0;
   }
 
-  update(player: Player, interact: boolean): boolean {
-    if (player.y > this.zone.height || player.blocked(player.x, player.y)) {
+  update(player: Player, interact: boolean, inHazard = false): boolean {
+    if (inHazard || player.y > this.zone.height || player.blocked(player.x, player.y)) {
       player.reset(this.checkpoint);
       this.atExit = false;
       this.respawns++;

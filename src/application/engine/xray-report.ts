@@ -12,6 +12,12 @@ export interface XRayReport {
   readonly format: RendererDebug["format"];
   readonly canvas: { readonly width: number; readonly height: number };
   readonly timings: PassMetrics;
+  readonly debug?: {
+    readonly bounce: boolean;
+    readonly amortize: boolean;
+    readonly lights100: { readonly enabled: boolean; readonly beforeMs: number | null; readonly afterMs: number | null };
+    readonly probeReadback?: { readonly everyFrames: number; readonly asynchronous: true };
+  };
   readonly frameP95: number | null;
 }
 

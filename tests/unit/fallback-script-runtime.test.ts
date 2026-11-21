@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { ScriptEvent, ScriptRuntimeState } from "@app/ports/script-runtime";
-import { FallbackScriptRuntime, type PythonLoader, type PythonSession } from "@infra/pyodide/fallback-script-runtime";
+import { FallbackScriptRuntime, type PythonLoader, type PythonSession, type PythonSessionEvents } from "@infra/pyodide/fallback-script-runtime";
 
 class FakePython implements PythonSession {
   closed = false;
@@ -103,4 +103,28 @@ test("restarts the interrupted worker and keeps game commands available during l
   expect(observed.events.at(-1)?.type).toBe("complete");
   await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", source: "own" }));
   expect(sessions).toEqual([]);
+});
+
+test("Stop clears active timers even between callbacks and drops events from the old worker", async () => {
+  const active = new FakePython();
+  const replacement = new FakePython();
+  const sessions = [active, replacement];
+  const channels: PythonSessionEvents[] = [];
+  const observed = observe(async (_progress, _signal, events) => {
+    channels.push(events);
+    return sessions.shift()!;
+  });
+  observed.runtime.load();
+  await vi.waitFor(() => expect(observed.state()?.status).toBe("ready"));
+  observed.run("timer setup");
+  channels[0].timers(3);
+  await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", timers: 3 }));
+  observed.runtime.interrupt();
+  expect(active.closed).toBe(true);
+  const length = observed.events.length;
+  channels[0].emit({ type: "output", text: "late callback" });
+  expect(observed.events).toHaveLength(length);
+  await vi.waitFor(() => expect(observed.state()?.status).toBe("ready"));
+  expect(observed.state()?.timers ?? 0).toBe(0);
+  expect(replacement.closed).toBe(false);
 });

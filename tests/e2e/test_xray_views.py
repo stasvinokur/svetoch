@@ -4,7 +4,7 @@ import json
 from PIL import Image
 from playwright.sync_api import expect
 
-from test_gi_sandbox import gi_page
+from test_gi_sandbox import canvas_point, gi_page, luminance
 
 
 def wait_for_frames(page, count=2):
@@ -178,4 +178,68 @@ def test_xray_auto_measures_without_gpu_timers(demo_url, gi_page):
     preset.select_option("low")
     wait_for_frames(page)
     assert page.evaluate("window.xraySyncReads") == reads
+    assert errors == []
+
+
+def test_xray_renders_jump_steps_far_cascades_normals_and_probe_rays(demo_url, gi_page, tmp_path):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?skipintro=1&sandbox&q=low&fmt=8&lights=4")
+    wait_for_frames(page)
+    canvas = page.locator("canvas")
+    panel = page.locator("#xray-timing")
+    page.keyboard.press("F1")
+    expect(panel).to_be_visible()
+
+    histograms = {}
+    for label, name in [("JFA по шагам", "jfa"), ("Только каскады ≥ k", "indirect"), ("Нормали", "normals")]:
+        panel.get_by_role("button", name=label, exact=True).click()
+        if name == "indirect":
+            panel.get_by_role("slider", name="Индекс каскада").press("ArrowRight")
+        wait_for_frames(page)
+        image = screenshot_histogram(canvas, tmp_path / f"{name}.png")
+        assert sum(value > 0.0001 for value in image) > 3
+        histograms[name] = image
+
+    panel.get_by_role("button", name="JFA по шагам").click()
+    panel.get_by_role("slider", name="Шаг прыжка JFA").press("End")
+    expect(panel.get_by_text("Прыжок 1 ячейка", exact=False)).to_be_visible()
+    wait_for_frames(page)
+    last_jump = screenshot_histogram(canvas, tmp_path / "jfa-last.png")
+    assert histogram_distance(histograms["jfa"], last_jump) > 0.01
+    for first, second in combinations(histograms, 2):
+        assert histogram_distance(histograms[first], histograms[second]) > 0.02
+
+    panel.get_by_role("button", name="Каскад", exact=True).click()
+    page.mouse.move(*canvas_point(page, 142, 175))
+    wait_for_frames(page, 6)
+    assert page.evaluate("window.giProbe.canvas.getContext('webgl2').getError()") == 0
+    assert errors == []
+
+
+def test_xray_stress_lights_change_the_frame_and_report_the_cost(demo_url, gi_page):
+    page, errors = gi_page
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });")
+    page.goto(f"{demo_url}?skipintro=1&q=potato&fmt=8")
+    wait_for_frames(page)
+    page.keyboard.press("F1")
+    panel = page.locator("#xray-timing")
+    expect(panel.get_by_role("row").filter(has_text="P12 probe")).to_contain_text("Асинхронный readback")
+    before = luminance(page, 24, 234, 110, 65)
+    lights = panel.get_by_role("button", name="100 огней")
+    lights.click(timeout=45_000)
+    expect(lights).to_have_attribute("aria-pressed", "true")
+    wait_for_frames(page, 5)
+    lit = luminance(page, 24, 234, 110, 65)
+    assert lit > before + 1
+
+    panel.get_by_role("button", name="Скопировать отчёт").click()
+    report = json.loads(panel.get_by_role("textbox", name="Строка отчёта").input_value())
+    assert report["debug"]["lights100"]["enabled"] is True
+    assert report["debug"]["lights100"]["beforeMs"] >= 0
+    assert report["debug"]["lights100"]["afterMs"] >= 0
+    assert report["debug"]["probeReadback"] == {"everyFrames": 4, "asynchronous": True}
+    lights.click()
+    expect(lights).to_have_attribute("aria-pressed", "false")
+    wait_for_frames(page, 5)
+    assert luminance(page, 24, 234, 110, 65) < lit - 1
     assert errors == []

@@ -1,4 +1,4 @@
-export type ScriptSource = "own" | "cdn" | "py-lite";
+export type ScriptSource = "own" | "py-lite";
 
 export interface ScriptRuntimeState {
   readonly status: "idle" | "loading" | "ready" | "running" | "failed";
@@ -6,11 +6,13 @@ export interface ScriptRuntimeState {
   readonly loaded: number;
   readonly total: number;
   readonly error?: string;
+  readonly timers?: number;
 }
 
 export type ScriptEvent =
   | { readonly type: "output" | "error"; readonly text: string }
-  | { readonly type: "complete"; readonly commands: unknown; readonly result?: string };
+  | { readonly type: "complete"; readonly commands: unknown; readonly result?: string;
+      readonly accept?: () => void };
 
 export interface ScriptRuntime {
   watch(listener: (state: ScriptRuntimeState) => void): void;

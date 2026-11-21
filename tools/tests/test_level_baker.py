@@ -269,3 +269,51 @@ def test_bakes_grotto_crystals_to_world_pixels(tmp_path):
     ]
     assert any(hint["kind"] == "crystal" for hint in manifest["hints"])
     assert sum(path.stat().st_size for path in out.iterdir()) <= PACK_LIMIT
+
+
+@pytest.mark.parametrize(("fields", "message"), [
+    ({"pendulums": [{"x": 8, "y": 3, "length": 4, "amplitude": 65, "period": 4}]}, r"pendulums\[0\].amplitude"),
+    ({"pendulums": [{"x": 8, "y": 3, "length": 4, "amplitude": 35, "period": 0}]}, r"pendulums\[0\].period"),
+    ({"pendulums": [{"x": 1, "y": 3, "length": 4, "amplitude": 35, "period": 4}]},
+     r"pendulums\[0\] sweep outside"),
+    ({"pendulums": [{"x": 8, "y": 12, "length": 4, "amplitude": 35, "period": 4}]},
+     r"pendulums\[0\] inside solid"),
+    ({"levers": [{"x": 8, "y": 12}]}, r"levers\[0\] inside solid"),
+    ({"levers": [{"x": 10, "y": 10}]}, r"levers\[0\] inside lava"),
+    ({"levers": [{"x": 18, "y": 10}]}, r"levers\[0\] outside"),
+])
+def test_rejects_invalid_forge_entities(materials, player, fields, message):
+    layout = terrain(18, 16, lambda x, y: 1 if y >= 12 else 5 if (x, y) == (10, 10) else 0)
+    with pytest.raises(LevelError, match=message):
+        source = parse_entities(entities((2.5, 12), (16.5, 12), **fields))
+        validate_entities(layout, materials, source, player)
+
+
+def test_lava_is_not_a_walkable_shortcut_in_the_reachability_graph(materials, player):
+    layout = terrain(18, 14, lambda x, y: 1 if y >= 12 else 5 if 4 <= x < 14 and y >= 11 else 0)
+    source = parse_entities(entities((2.5, 12), (16.5, 12)))
+    with pytest.raises(LevelError, match="exit unreachable"):
+        validate_entities(layout, materials, source, player)
+
+
+def test_bakes_forge_entities_and_matches_the_playable_pack(tmp_path):
+    source = tmp_path / "content" / "zones" / "zone3"
+    source.mkdir(parents=True)
+    for name in ("materials.json", "player.json"):
+        (source.parent.parent / name).write_bytes((CONTENT / name).read_bytes())
+    for name in ("layout.png", "entities.json"):
+        (source / name).write_bytes((CONTENT / "zones" / "zone3" / name).read_bytes())
+    out = tmp_path / "assets" / "zones" / "zone3"
+    bake_directory(source, out)
+    for path in out.iterdir():
+        assert path.read_bytes() == (ROOT / "assets" / "zones" / "zone3" / path.name).read_bytes()
+    manifest = json.loads((out / "zone.json").read_text(encoding="utf-8"))
+    expected = json.loads((source / "entities.json").read_text(encoding="utf-8"))
+    assert (manifest["width"], manifest["height"]) == (2400, 416)
+    for group, pixels in (("pendulums", {"x", "y", "length"}), ("levers", {"x", "y"})):
+        assert manifest[group] == [
+            {key: value * 8 if key in pixels else value for key, value in entry.items()}
+            for entry in expected[group]
+        ]
+    assert any(hint["kind"] == "lever" for hint in manifest["hints"])
+    assert sum(path.stat().st_size for path in out.iterdir()) <= PACK_LIMIT

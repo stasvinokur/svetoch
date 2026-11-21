@@ -36,3 +36,33 @@ test.each([
 ])("reports errors for %s", (source, message) => {
   expect(() => runPyLite(source, 1)).toThrow(message);
 });
+
+test("supports literal world and control commands with scoped help", () => {
+  const cell = runPyLite(`help(world)
+world.spawn("spark", 2)
+world.dig(3, 4, 1)
+world.fill(2, 3, 4, 5)
+world.material("stone", glow="red")
+world.sky("blue")
+player.teleport(2, 3)
+game.speed = 1.5
+gi.bounce = False
+gi.preset = "low"
+gi.view = "normals"
+clear()`, 1);
+  expect(cell.commands).toEqual([
+    { type: "spawn", kind: "spark", count: 2, x: null, y: null },
+    { type: "dig", x: 3, y: 4, radius: 1 },
+    { type: "fill", x: 2, y: 3, width: 4, height: 5, material: "stone" },
+    { type: "material", name: "stone", color: null, glow: "red" },
+    { type: "sky", color: "blue" },
+    { type: "teleport", x: 2, y: 3 },
+    { type: "speed", value: 1.5 },
+    { type: "bounce", value: false },
+    { type: "preset", value: "low" },
+    { type: "view", value: "normals" },
+    { type: "clear" },
+  ]);
+  expect(cell.output[0]).toContain("world.material");
+  expect(cell.output[0]).not.toContain("gi.stats");
+});

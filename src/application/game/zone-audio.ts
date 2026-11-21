@@ -63,6 +63,16 @@ export class ZoneAudio {
     this.cues.add(AudioCue.crystal, panAt(x, cameraX), 1, index);
   }
 
+  strikeLever(x: number, cameraX: number): void {
+    const pan = panAt(x, cameraX);
+    this.cues.add(AudioCue.forgeLever, pan, 1);
+    this.cues.add(AudioCue.forgeSparks, pan, 1);
+  }
+
+  lavaRespawn(x: number, cameraX: number): void {
+    this.cues.add(AudioCue.lavaRespawn, panAt(x, cameraX), 1);
+  }
+
   step(
     dt: number, player: Player, cameraX: number, flares: Flares, flies: Fireflies, finished: boolean,
     crystals: Crystals,

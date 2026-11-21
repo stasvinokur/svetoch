@@ -12,16 +12,19 @@ export class ApplyScriptCommands {
     private height: number,
     private readonly pixelsPerUnit: number,
     private apply: (command: ScriptCommand) => void,
+    private readonly materials?: ReadonlyMap<string, number>,
   ) {}
 
   run(source: string, emit: (event: ScriptEvent) => void): void {
     const generation = this.generation;
     this.runtime.run(source, (event) => {
-      if (event.type === "complete" && generation === this.generation) {
+      if (generation !== this.generation) return;
+      if (event.type === "complete") {
         try {
-          const batch = validateScriptBatch(event.commands, this.width, this.height, this.pixelsPerUnit, this.lightCount);
+          const batch = validateScriptBatch(event.commands, this.width, this.height, this.pixelsPerUnit, this.lightCount, this.materials);
           for (const command of batch.commands) this.pending.push(command);
           this.lightCount = batch.lightCount;
+          event.accept?.();
         } catch (error) {
           emit({ type: "error", text: error instanceof Error ? error.message : String(error) });
           return;
@@ -42,6 +45,7 @@ export class ApplyScriptCommands {
     this.generation++;
     this.pending.length = 0;
     this.lightCount = 0;
+    this.runtime.interrupt();
   }
 
   readonly beginStep = (): void => {

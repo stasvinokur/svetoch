@@ -10,8 +10,9 @@ FORMAT_VERSION = 1
 PACK_LIMIT = 500_000
 ZONE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
-HINT_KINDS = {"throw", "color", "jump", "action", "crystal"}
+HINT_KINDS = {"throw", "color", "jump", "action", "crystal", "lever"}
 MAX_CRYSTALS = 32
+MAX_FORGE_ENTITIES = 8
 
 
 class LevelError(ValueError):
@@ -73,7 +74,7 @@ class Point:
 
     def in_world_pixels(self) -> dict:
         fields = asdict(self)
-        for key in ("x", "y", "width", "height", "radius"):
+        for key in ("x", "y", "width", "height", "radius", "length"):
             if key in fields:
                 fields[key] *= BLOCK_SIZE
         return fields
@@ -89,6 +90,13 @@ class Flicker:
 class Crystal(Point):
     color: str
     radius: float
+
+
+@dataclass(frozen=True)
+class Pendulum(Point):
+    length: float
+    amplitude: float
+    period: float
 
 
 @dataclass(frozen=True)
@@ -133,6 +141,8 @@ class Entities:
     fireflies: tuple[Fireflies, ...]
     hints: tuple[Hint, ...]
     crystals: tuple[Crystal, ...] | None = None
+    pendulums: tuple[Pendulum, ...] | None = None
+    levers: tuple[Point, ...] | None = None
 
     def groups(self):
         yield "checkpoints", self.checkpoints
@@ -142,6 +152,10 @@ class Entities:
         yield "hints", self.hints
         if self.crystals is not None:
             yield "crystals", self.crystals
+        if self.pendulums is not None:
+            yield "pendulums", self.pendulums
+        if self.levers is not None:
+            yield "levers", self.levers
 
 
 def _object(value, path: str, keys: str, *, optional: str = "") -> dict:
@@ -274,6 +288,16 @@ def _crystal(value, path: str) -> Crystal:
     )
 
 
+def _pendulum(value, path: str) -> Pendulum:
+    point = _point(value, path, "length amplitude period")
+    return Pendulum(
+        point.x, point.y,
+        _number(value["length"], f"{path}.length", minimum=4, maximum=24),
+        _number(value["amplitude"], f"{path}.amplitude", positive=True, maximum=60),
+        _number(value["period"], f"{path}.period", minimum=1, maximum=30),
+    )
+
+
 def _light(value, path: str) -> Light:
     point = _point(value, path, "color radius power flicker")
     flicker = _object(value["flicker"], f"{path}.flicker", "amount hz")
@@ -317,7 +341,7 @@ def _hint(value, path: str) -> Hint:
 
 def parse_entities(value) -> Entities:
     item = _object(value, "entities", "title spawn exit checkpoints lights pools fireflies hints",
-                   optional="crystals")
+                   optional="crystals pendulums levers")
 
     def group(key, parse):
         return tuple(
@@ -325,9 +349,12 @@ def parse_entities(value) -> Entities:
             for index, entry in enumerate(_array(item[key], key))
         )
 
-    crystals = group("crystals", _crystal) if "crystals" in item else None
-    if crystals is not None and len(crystals) > MAX_CRYSTALS:
-        raise LevelError(f"crystals: expected up to {MAX_CRYSTALS} entries")
+    def optional_group(key, parse, limit):
+        if key not in item:
+            return None
+        if len(_array(item[key], key)) > limit:
+            raise LevelError(f"{key}: expected up to {limit} entries")
+        return group(key, parse)
 
     return Entities(
         _text(item["title"], "title"),
@@ -338,7 +365,9 @@ def parse_entities(value) -> Entities:
         group("pools", _pool),
         group("fireflies", _fireflies),
         group("hints", _hint),
-        crystals,
+        optional_group("crystals", _crystal, MAX_CRYSTALS),
+        optional_group("pendulums", _pendulum, MAX_FORGE_ENTITIES),
+        optional_group("levers", _point, MAX_FORGE_ENTITIES),
     )
 
 

@@ -4,12 +4,13 @@ import type { LightProbe } from "@app/ports/light-probe";
 import type { Renderer, RendererStateListener } from "@app/ports/renderer";
 import { DEBUG_VIEWS, type DebugSelection, type RendererDebug } from "@app/ports/renderer-debug";
 import { CascadeConfig, type LightingPreset } from "@domain/engine/lighting/cascade-config";
+import type { LinearColor } from "@domain/engine/lighting/color";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
 import type { GlContext } from "./gl-context";
 import { BASE_PASS_NAMES, GpuPassTimer } from "./gpu-pass-timer";
 import { describePasses } from "./rc/benchmark-report";
-import { RcPipeline } from "./rc/rc-pipeline";
+import { PROBE_READBACK_FRAMES, RcPipeline } from "./rc/rc-pipeline";
 import { RcSceneResources } from "./rc/rc-scene-resources";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
@@ -37,7 +38,16 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   private readonly timer: RegisteredResource<GpuPassTimer>;
   private resources: RegisteredResource<ScenePipeline> | null = null;
   private cascadeConfig: CascadeConfig;
-  private debugView: Exclude<DebugSelection, { view: "final" }> | undefined;
+  private debugView?: DebugSelection;
+  private debugBounce?: boolean;
+  private scriptBounce?: boolean;
+  private amortize?: boolean;
+  private baseBounce = true;
+  private sky?: LinearColor;
+  private pointerX = -1;
+  private pointerY = -1;
+  private colors: (LinearColor | null)[];
+  private glows: (LinearColor | null)[];
   private syncPasses: Float64Array | null = null;
 
   constructor(
@@ -49,6 +59,8 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     metrics: FrameMetrics,
   ) {
     this.cascadeConfig = CascadeConfig.forPreset(preset);
+    this.colors = new Array<LinearColor | null>(scene.materials.length).fill(null);
+    this.glows = this.colors.slice();
     this.timer = context.resources.register({
       create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics,
         BASE_PASS_NAMES.length + Number(!!this.scene.spriteCapacity)
@@ -70,12 +82,60 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   get cascadeLevels() { return this.cascadeConfig.levels; }
 
   setDebugView(selection: DebugSelection): void {
-    if (selection.view === "final") {
+    if (selection.view === "final" && selection.probe === undefined) {
       this.debugView = undefined;
     } else {
       this.pipeline?.prepareDebugViews();
       this.debugView = selection;
     }
+  }
+
+  setDebugPointer(x: number, y: number): void {
+    this.pointerX = x;
+    this.pointerY = y;
+  }
+
+  get probeReadbackEvery(): number | undefined {
+    return this.pipeline?.probe ? PROBE_READBACK_FRAMES : undefined;
+  }
+
+  get sceneBounce(): boolean { return this.scriptBounce ?? this.baseBounce; }
+
+  setDebugOptions(bounce: boolean | undefined, amortize: boolean | undefined): void {
+    this.debugBounce = bounce;
+    this.amortize = amortize;
+    this.applyLightingOptions();
+    this.resetSyncTimings();
+  }
+
+  setScriptBounce(bounce: boolean): void {
+    this.scriptBounce = bounce;
+    this.applyLightingOptions();
+  }
+
+  setSky(color: LinearColor): void {
+    this.sky = color;
+    this.applyLightingOptions();
+  }
+
+  setMaterial(id: number, color: LinearColor | null, glow: LinearColor | null): void {
+    if (color) this.colors[id] = color;
+    if (glow) this.glows[id] = glow;
+    this.resources?.current?.shared.setMaterial(id, color, glow);
+    this.invalidateCascades();
+  }
+
+  resetScriptLighting(): void {
+    this.colors.fill(null);
+    this.glows.fill(null);
+    this.resources?.current?.shared.resetPalette();
+    this.sky = this.scriptBounce = undefined;
+    this.applyLightingOptions();
+    this.resetLightingHistory();
+  }
+
+  private applyLightingOptions(pipeline = this.pipeline): void {
+    pipeline?.setLightingOptions(this.debugBounce, this.scriptBounce, this.amortize, this.sky);
   }
 
   readPassTimings() {
@@ -84,6 +144,8 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   }
 
   resetSyncTimings(): void { this.syncPasses = null; }
+
+  invalidateCascades(): void { this.pipeline?.invalidateCascades(); }
 
   resetLightingHistory(): void { this.pipeline?.resetLightingHistory(); }
 
@@ -99,10 +161,16 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
 
   replaceScene(scene: RadianceScene): void {
     if (!this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
-    const replacement = this.registerScene(scene);
+    const colors = new Array<LinearColor | null>(scene.materials.length).fill(null);
+    const glows = colors.slice();
+    const replacement = this.registerScene(scene, colors, glows);
     this.resources?.release();
     this.resources = replacement;
     this.scene = scene;
+    this.colors = colors;
+    this.glows = glows;
+    this.sky = this.scriptBounce = undefined;
+    this.applyLightingOptions();
     this.resetGpuSamples();
     this.resetSyncTimings();
   }
@@ -153,14 +221,15 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     if (!pipeline || !this.context.canRender) return;
     const timer = this.timer.current;
     const debugView = this.debugView;
+    this.baseBounce = frame.bounceEnabled;
     try {
       if (timeMs !== undefined) {
         timer?.poll();
         // Live queries describe the standard graph, including its P11 pass.
-        if (!debugView) timer?.beginFrame(timeMs, false);
+        if (!debugView || debugView.view === "final") timer?.beginFrame(timeMs, false);
       }
       try {
-        pipeline.render(frame, undefined, debugView, timeMs);
+        pipeline.render(frame, undefined, debugView, timeMs, this.pointerX, this.pointerY);
       } finally {
         if (timeMs !== undefined) timer?.endFrame();
       }
@@ -181,6 +250,10 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     return this.activePipeline.measureBatch(frame, rcOnly, repetitions);
   }
 
+  measureRcScene(frame: RenderFrame, repetitions: number): number {
+    return this.activePipeline.measureRcScene(frame, repetitions);
+  }
+
   validateTimers(frame: RenderFrame, repetitions: number, measuredMs?: number): void {
     const timer = this.timer.current;
     if (!timer?.startCalibration()) return;
@@ -198,12 +271,13 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     return this.activePipeline.measureSpritePass(frame, repetitions);
   }
 
-  private registerScene(scene: RadianceScene): RegisteredResource<ScenePipeline> {
+  private registerScene(scene: RadianceScene, colors = this.colors, glows = this.glows): RegisteredResource<ScenePipeline> {
     return this.context.resources.register({
       create: () => {
         const shared = new RcSceneResources(this.context.gl, scene.world, scene.materials,
           scene.emitterCapacity, scene.spriteCapacity ?? 0);
         try {
+          for (let i = 0; i < colors.length; i++) shared.setMaterial(i, colors[i], glows[i]);
           try {
             return { shared, pipeline: this.createPipeline(scene, shared, this.preset, this.cascadeConfig, this.forceByte) };
           } catch (error) {
@@ -251,6 +325,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
       const pipeline = new RcPipeline(gl, resources, shared, preset, config, byte, this.timer.current,
         scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity);
       if (this.debugView) pipeline.prepareDebugViews();
+      this.applyLightingOptions(pipeline);
       const error = gl.getError();
       if (error !== gl.NO_ERROR) throw new Error(`RC: ошибка ресурсов конвейера (0x${error.toString(16)})`);
       return pipeline;

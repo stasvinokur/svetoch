@@ -1,6 +1,14 @@
 import type { LoadedZone } from "./load-zone";
 
-export type PlayableZone = "zone1" | "zone2";
+export type PlayableZone = "zone1" | "zone2" | "zone3";
+
+export function parsePlayableZone(id: string | null): PlayableZone {
+  return id === "zone2" || id === "zone3" ? id : "zone1";
+}
+
+export function nextPlayableZone(id: string): PlayableZone | undefined {
+  return id === "zone1" ? "zone2" : id === "zone2" ? "zone3" : undefined;
+}
 
 /** Commit only the latest selection after its assets have loaded. */
 export class ZoneNavigation {

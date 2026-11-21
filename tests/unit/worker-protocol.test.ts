@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
+import { EMPTY_SCRIPT_SNAPSHOT } from "@app/dto/script-snapshot";
 import { MAX_SCRIPT_COMMANDS } from "@domain/engine/scripting/script-limits";
 import {
-  MAX_WORKER_TEXT_LENGTH, TRUNCATED_OUTPUT, validateWorkerReply, type WorkerReplyState,
+  MAX_WORKER_TEXT_LENGTH, TRUNCATED_OUTPUT, validateWorkerReply, validateWorkerRequest, type WorkerReplyState,
 } from "@infra/pyodide/worker-protocol";
 
 const loading: WorkerReplyState = { status: "loading" };
@@ -65,4 +66,45 @@ test("clips every console text field and keeps the truncation marker within the 
     .toMatchObject({ outcome: { result: clipped } });
   expect(validateWorkerReply({ ...done, outcome: { type: "error", text: long } }, running))
     .toMatchObject({ outcome: { text: clipped } });
+});
+
+test("pairs timer messages with the active tick and its acknowledgement phase", () => {
+  const tick = { status: "running", runId: 4, timerId: 3 } as const;
+  const settling = { ...tick, settling: true };
+  const due = { type: "timer-due", runId: 4, timerId: 3 };
+  expect(validateWorkerReply(due, idle)).toEqual(due);
+  expect(validateWorkerReply(due, loading)).toBeUndefined();
+  expect(validateWorkerReply({ ...due, timerId: 0 }, tick)).toBeUndefined();
+  expect(validateWorkerReply({ ...due, runId: -1 }, tick)).toBeUndefined();
+  const batch = { ...done, runId: 4, timerId: 3 };
+  expect(validateWorkerReply(batch, tick)).toEqual(batch);
+  expect(validateWorkerReply({ ...batch, timerId: 2 }, tick)).toBeUndefined();
+  expect(validateWorkerReply(batch, settling)).toBeUndefined();
+  const settled = { type: "settled", runId: 4, timerId: 3, timers: [2, 3] };
+  expect(validateWorkerReply(settled, settling)).toEqual(settled);
+  expect(validateWorkerReply(settled, tick)).toBeUndefined();
+  expect(validateWorkerReply({ ...settled, timers: [0] }, settling)).toBeUndefined();
+  expect(validateWorkerReply({ ...settled, timers: [2, 2] }, settling)).toBeUndefined();
+  expect(validateWorkerReply({ ...settled, timers: [1, 2, 3, 4, 5, 6, 7, 8, 9] }, settling)).toBeUndefined();
+});
+
+test("rejects malformed snapshots and correlators sent to the worker", () => {
+  const tick = { type: "timer-run", runId: 7, timerId: 2, firstId: 501, snapshot: EMPTY_SCRIPT_SNAPSHOT };
+  expect(validateWorkerRequest(tick)).toEqual(tick);
+  const cell = { type: "run", runId: 4, source: "help()", firstId: 1, snapshot: EMPTY_SCRIPT_SNAPSHOT };
+  expect(validateWorkerRequest(cell)).toEqual(cell);
+  for (const message of [
+    { ...tick, runId: 1.2 }, { ...tick, timerId: "2" }, { ...tick, firstId: Infinity },
+    { ...tick, snapshot: null },
+    { ...tick, snapshot: { ...tick.snapshot, cursor: { x: 2, y: NaN } } },
+    { ...tick, snapshot: { ...tick.snapshot, gi: { ...tick.snapshot.gi, preset: "constructor" } } },
+    { ...cell, source: [] },
+    { type: "commit", runId: 0, accepted: true },
+    { type: "commit", runId: 7, timerId: -1, accepted: true },
+    { type: "commit", runId: 7, accepted: "true" },
+  ]) {
+    expect(validateWorkerRequest(message)).toBeUndefined();
+  }
+  expect(validateWorkerRequest({ type: "commit", runId: 7, timerId: 2, accepted: false }))
+    .toEqual({ type: "commit", runId: 7, timerId: 2, accepted: false });
 });

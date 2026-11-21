@@ -1,7 +1,6 @@
 import { linearToSrgb, type LinearColor } from "@domain/engine/lighting/color";
 import type { ScriptCommand } from "@domain/engine/scripting/script-command";
-import { ScriptLights } from "@domain/engine/scripting/script-lights";
-import { clampScriptPosition, MAX_SCRIPT_LIGHTS } from "@domain/engine/scripting/script-limits";
+import { MAX_SCRIPT_LIGHTS } from "@domain/engine/scripting/script-limits";
 import { FIXED_STEP_SECONDS } from "@domain/engine/sim/fixed-step";
 import { Camera, LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
 import { CRYSTAL_POWER, Crystals } from "@domain/game/crystals";
@@ -14,9 +13,13 @@ import type { RenderFrame } from "../dto/render-frame";
 import { RcSprite } from "../dto/rc-sprite";
 import type { LightProbe } from "../ports/light-probe";
 import type { InputSource } from "../ports/input-source";
+import { ForgeScene } from "./forge-scene";
+import { ForgeTour } from "./forge-tour";
 import { HintEvent, HintPolicy } from "./hint-policy";
 import type { LoadedZone } from "./load-zone";
 import type { ZoneAudio } from "./zone-audio";
+import { applyZoneScript, ZoneScriptLights } from "./zone-scripting";
+import { drawXRayLights, XRAY_LIGHT_COUNT } from "../engine/xray-lights";
 
 const COLOR_ACTIONS = [InputAction.color1, InputAction.color2, InputAction.color3, InputAction.color4];
 const MOVEMENT = InputAction.moveLeft | InputAction.moveRight | InputAction.jump;
@@ -42,6 +45,8 @@ export class ZoneScene {
   readonly flares: Flares;
   readonly fireflies: Fireflies;
   readonly crystals: Crystals;
+  private readonly forge?: ForgeScene;
+  private readonly forgeTour?: ForgeTour;
   readonly emitterCapacity: number;
   readonly spriteCapacity: number;
   readonly camera: Camera;
@@ -57,7 +62,8 @@ export class ZoneScene {
   private readonly incident: Float32Array;
   private readonly lightTints: Uint32Array;
   private readonly inputState = new InputState();
-  private readonly scriptLights: ScriptLights;
+  private readonly scriptLights: ZoneScriptLights;
+  xrayLights = false;
   private renderedX = 0;
   private renderedY = 0;
   private tourStep = 0;
@@ -76,19 +82,24 @@ export class ZoneScene {
     this.flares = new Flares(terrain);
     this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
     this.crystals = new Crystals(definition.crystals);
+    this.forge = ForgeScene.create(zone);
+    if (tourSeconds && definition.id === "zone3") this.forgeTour = new ForgeTour(zone, player);
     this.incident = new Float32Array(definition.crystals.length);
     const first = definition.crystals[0];
     this.crystalTourThrow = tourSeconds && first
       ? Math.max(1, Math.round(tourSeconds / FIXED_STEP_SECONDS * (first.x - definition.spawn.x)
         / (definition.exit.x - definition.spawn.x))) : -1;
     if (this.crystalTourThrow > 0) this.nextTourThrow = this.crystalTourThrow;
-    this.scriptLights = new ScriptLights(tourSeconds ? 0 : MAX_SCRIPT_LIGHTS);
+    this.scriptLights = new ZoneScriptLights(tourSeconds ? 0 : MAX_SCRIPT_LIGHTS);
     this.spriteCapacity = definition.lights.length + this.fireflies.count + FLARE_LIMIT + definition.crystals.length + 1;
-    this.emitterCapacity = this.spriteCapacity - 1 + this.scriptLights.x.length;
+    this.emitterCapacity = this.spriteCapacity - 1 + this.scriptLights.x.length + this.scriptLights.particleCapacity
+      + XRAY_LIGHT_COUNT;
+    this.emitterCapacity += this.forge?.emitterCapacity ?? 0;
     this.lightTints = Uint32Array.from(definition.lights, ({ color }) => packedTint(color));
     this.crystalTints = Uint32Array.from(definition.crystals, ({ color }) => packedTint(color));
     this.camera = new Camera(world.width, world.height);
     this.snapCamera();
+    this.forge?.stepTerrain(0, this.camera.x);
   }
 
   get world() { return this.zone.world; }
@@ -101,11 +112,13 @@ export class ZoneScene {
     this.scriptLights.clear();
     this.fireflies.reset();
     this.crystals.reset();
+    this.forge?.sparks.clear();
     this.incident.fill(0);
     this.hints.reset();
     this.audio?.reset();
     this.time = this.selectedColor = 0;
     this.snapCamera();
+    this.forge?.stepTerrain(0, this.camera.x);
     this.renderedX = this.camera.x;
     this.renderedY = this.camera.y;
     this.lightRevision++;
@@ -137,17 +150,12 @@ export class ZoneScene {
       this.throwFlare(false, command.color);
       return;
     }
-    if (command.type === "clear") {
-      this.scriptLights.clear();
-      this.flares.clearScripted();
-    } else {
-      const { cursorX, cursorY } = this.inputState;
-      const x = command.x ?? (cursorX < 0 ? this.player.x : this.renderedX + cursorX * VIEW_WIDTH);
-      const y = command.y ?? (cursorY < 0 ? this.player.y - this.player.height - 8 : this.renderedY + cursorY * VIEW_HEIGHT);
-      this.scriptLights.add(clampScriptPosition(x, this.world.width), clampScriptPosition(y, this.world.height),
-        command.radius, command.color, command.power);
+    if (command.type === "clear") this.flares.clearScripted();
+    if (applyZoneScript(command, this.world, this.player, this.scriptLights,
+      this.inputState, this.renderedX, this.renderedY, this.time)) {
+      if (command.type === "teleport") this.snapCamera();
+      this.lightRevision++;
     }
-    this.lightRevision++;
   };
 
   readonly simulate = (dt: number): void => {
@@ -161,15 +169,25 @@ export class ZoneScene {
       return;
     }
     this.time += dt;
+    this.forge?.stepTerrain(this.time, this.camera.x);
     const interact = input.wasPressed(InputAction.interact);
     let events = ((input.actions | input.pressed) & MOVEMENT) || interact ? HintEvent.move : 0;
     const direction = Number(input.isDown(InputAction.moveRight)) - Number(input.isDown(InputAction.moveLeft));
     this.player.step(dt, direction, input.isDown(InputAction.jump), input.wasPressed(InputAction.jump));
     if (this.player.jumped) events |= HintEvent.jump;
-    if (this.progress.update(this.player, interact)) this.snapCamera();
-    else this.followPlayer();
+    const lava = this.forge?.touchesLava(this.player) ?? false;
+    if (this.progress.update(this.player, interact, lava)) {
+      this.snapCamera();
+      if (lava) this.audio?.lavaRespawn(this.player.x, this.camera.x);
+    } else this.followPlayer();
+    const lever = this.forge?.nearbyLever(this.player);
     if (this.progress.finished) events |= HintEvent.action;
     else if (interact) {
+      if (lever && !lava && this.forge?.sparks.burst(lever)) {
+        events |= HintEvent.lever;
+        this.lightRevision++;
+        this.audio?.strikeLever(lever.x, this.camera.x);
+      }
       const crystal = this.crystals.interact(this.player);
       if (crystal >= 0) {
         events |= HintEvent.crystal;
@@ -187,7 +205,8 @@ export class ZoneScene {
     if (input.wasPressed(InputAction.throw)) {
       events |= this.throwFlare(input.pointerPressed) ? HintEvent.throw : HintEvent.move;
     }
-    this.hints.update(this.time, this.player.x, this.player.y - this.player.height / 2, events, this.progress.atExit);
+    this.hints.update(this.time, this.player.x, this.player.y - this.player.height / 2,
+      events, this.progress.atExit, lever !== undefined);
     this.advanceLights(dt);
     this.stepAudio(dt);
   };
@@ -209,6 +228,7 @@ export class ZoneScene {
   }
 
   private advanceLights(dt: number): void {
+    this.forge?.sparks.step(dt);
     if (this.incident.length) {
       this.probe?.readPoints(this.incident, this.time);
       this.crystals.step(dt, this.incident);
@@ -220,6 +240,11 @@ export class ZoneScene {
   private positionTourPlayer(fraction: number): void {
     const { spawn, exit, height } = this.zone.definition;
     const player = this.player;
+    if (this.forgeTour) {
+      this.forgeTour.position(player, fraction);
+      this.snapCamera();
+      return;
+    }
     player.x = spawn.x + (exit.x - spawn.x) * fraction;
     let feet = height;
     while (feet > player.height && player.blocked(player.x, feet)) feet--;
@@ -239,7 +264,10 @@ export class ZoneScene {
     while (this.tourStep < tick) {
       this.tourStep++;
       this.time = this.tourStep * FIXED_STEP_SECONDS;
+      const previousX = this.player.x;
       this.positionTourPlayer(this.tourStep / length);
+      this.forge?.stepTerrain(this.time, this.camera.x);
+      if (this.forge?.strikeOnPassing(previousX, this.player.x)) this.lightRevision++;
       if (this.tourStep === this.nextTourThrow) {
         // Drop the first grotto flare beneath the crystal in the divider's shadow.
         if (this.tourStep === this.crystalTourThrow) this.emitFlare(0, 1, this.selectedColor);
@@ -259,6 +287,7 @@ export class ZoneScene {
     frame.bounceEnabled = this.bounceEnabled;
     frame.lightRevision = this.lightRevision;
     frame.sceneTime = this.time;
+    this.forge?.addEmitters(frame);
     const { lights } = this.zone.definition;
     for (let i = 0; i < lights.length; i++) {
       const { x, y, radius, color, power, flicker } = lights[i];
@@ -308,6 +337,8 @@ export class ZoneScene {
     }
 
     const scripted = this.scriptLights;
+    scripted.drawParticles(frame);
+    if (this.xrayLights) drawXRayLights(frame, this.player.x, this.player.y - this.player.height / 2);
     for (let i = 0; i < scripted.count; i++) {
       const x = scripted.x[i], y = scripted.y[i], radius = scripted.radius[i], power = scripted.power[i];
       if (power > 0 && inLighting(frame, x, y, radius)) {

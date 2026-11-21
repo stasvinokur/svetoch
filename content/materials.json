@@ -75,5 +75,16 @@
     "solid": true,
     "bounce": 0.65,
     "edge_noise": {"strength": 0.95, "scale": 3}
+  },
+  {
+    "id": 7,
+    "name": "iron",
+    "layout_color": "#353940",
+    "albedo": "#505461",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": true,
+    "solid": false,
+    "bounce": 0.28,
+    "edge_noise": {"strength": 0, "scale": 1}
   }
 ]

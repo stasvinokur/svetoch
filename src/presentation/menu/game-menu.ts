@@ -48,14 +48,13 @@ export class GameMenu {
 
     const zones = group("Выбор зоны");
     zones.append(button("I. Пещера", () => chooseZone("zone1")),
-      button("II. Кристальный грот", () => chooseZone("zone2")));
-    for (const title of ["III. Лавовая кузня", "IV. Рассвет"]) {
-      const unavailable = document.createElement("button");
-      unavailable.type = "button";
-      unavailable.disabled = true;
-      unavailable.textContent = `${title} · скоро`;
-      zones.append(unavailable);
-    }
+      button("II. Кристальный грот", () => chooseZone("zone2")),
+      button("III. Лавовая кузня", () => chooseZone("zone3")));
+    const unavailable = document.createElement("button");
+    unavailable.type = "button";
+    unavailable.disabled = true;
+    unavailable.textContent = "IV. Рассвет · скоро";
+    zones.append(unavailable);
 
     const sound = group("Громкость");
     this.volume.type = "range";

@@ -1,6 +1,7 @@
 import type { RenderFrame } from "@app/dto/render-frame";
-import type { DebugSelection } from "@app/ports/renderer-debug";
+import { JFA_JUMPS, type DebugSelection } from "@app/ports/renderer-debug";
 import { type CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
+import type { LinearColor } from "@domain/engine/lighting/color";
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
 import { BASE_PASS_NAMES, type GpuPassTimer, PASS_NAMES, SPRITE_PASS } from "../gpu-pass-timer";
 import { PassGraph } from "../pass-graph";
@@ -15,6 +16,7 @@ import postFragment from "../shaders/rc/post.frag.glsl?raw";
 import sceneFragment from "../shaders/rc/scene.frag.glsl?raw";
 import seedFragment from "../shaders/rc/seed.frag.glsl?raw";
 import syncFragment from "../shaders/rc/sync.frag.glsl?raw";
+import march from "../shaders/rc/march.glsl?raw";
 import traceFragment from "../shaders/rc/trace.frag.glsl?raw";
 import { RcDebugViews } from "./rc-debug-views";
 import probeFragment from "../shaders/rc/probe.frag.glsl?raw";
@@ -32,6 +34,9 @@ interface CascadeTargets {
 }
 
 type DebugOutput = Exclude<DebugSelection, { view: "final" }>;
+
+export const PROBE_READBACK_FRAMES = 4;
+const DEFAULT_SKY: LinearColor = { r: 0.010, g: 0.014, b: 0.022 };
 
 export class RcPipeline {
   readonly probe: ProbeReadback | null;
@@ -69,6 +74,13 @@ export class RcPipeline {
   private frameIndex = 0;
   private probeFrame = 0;
   private activeCount = 0;
+  private debugBounce?: boolean;
+  private scriptBounce?: boolean;
+  private amortize?: boolean;
+  private bounceEnabled = false;
+  private sky = DEFAULT_SKY;
+  private jfaStep = -1;
+  private refreshCascades = false;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -135,9 +147,9 @@ export class RcPipeline {
       seed: resources.program("jfa_seed", seedFragment, ["uGeometry"]),
       jump: resources.program("jfa_jump", jumpFragment, ["uSeeds", "uJump"]),
       distance: resources.program("jfa_distance", distanceFragment, ["uSeeds", "uGeometry"]),
-      trace: resources.program("rc_trace", traceFragment, [
+      trace: resources.program("rc_trace", march + traceFragment, [
         "uGeometry", "uAlbedo", "uEmission", "uDistance", "uPrevious", "uGrid", "uRaySide",
-        "uSpacing", "uBaseSpacing", "uInterval", "uBounce", "uProbePhase", "uHistoryOffset", "uHistoryPhase",
+        "uSpacing", "uBaseSpacing", "uInterval", "uBounce", "uProbePhase", "uHistoryOffset", "uHistoryPhase", "uSky",
       ]),
       merge: resources.program("rc_merge", mergeFragment, mergeUniforms),
       mean: sprites
@@ -184,30 +196,49 @@ export class RcPipeline {
   destroy(): void { this.registry.destroy(); }
 
   prepareDebugViews(): void {
-    this.debugViews ??= new RcDebugViews(this.gl, this.resources);
+    this.debugViews ??= new RcDebugViews(this.gl, this.resources, this.config.levels, !!this.spriteProgram, this.byteFormat);
   }
+
+  setLightingOptions(debugBounce: boolean | undefined, scriptBounce: boolean | undefined,
+    amortize: boolean | undefined, sky: LinearColor | undefined): void {
+    if ((sky ?? DEFAULT_SKY) !== this.sky || amortize !== this.amortize) this.invalidateCascades();
+    this.debugBounce = debugBounce;
+    this.scriptBounce = scriptBounce;
+    this.amortize = amortize;
+    this.sky = sky ?? DEFAULT_SKY;
+  }
+
+  invalidateCascades(): void { this.refreshCascades = true; }
 
   resetLightingHistory(): void {
     this.historyValid = false;
     this.probe?.reset();
   }
 
-  render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugOutput, timeMs?: number): void {
+  render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugSelection, timeMs?: number,
+    cursorX = -1, cursorY = -1,
+  ): void {
     // Copy a completed readback before queuing the new frame's drawing commands.
     if (timeMs !== undefined) this.probe?.poll();
     const zoneMoved = !this.historyValid || frame.zoneX !== this.historyX || frame.zoneY !== this.historyY;
+    const bounce = this.bounceEnabled = this.debugBounce ?? this.scriptBounce ?? frame.bounceEnabled;
     const sceneChanged = zoneMoved || this.shared.world.dirty !== null || frame.lightRevision !== this.lastLightRevision
-      || frame.bounceEnabled !== this.lastBounceEnabled;
+      || bounce !== this.lastBounceEnabled || this.refreshCascades;
+    this.refreshCascades = false;
     if (zoneMoved) this.updateProbePhases(frame);
     this.activeCount = sceneChanged ? this.cascades.length : this.cascadeCount(benchmarkIndex ?? this.frameIndex);
     this.gl.bindVertexArray(this.shared.vao);
     this.sceneGraph.run(frame);
+    this.jfaStep = debug?.view === "jfa" ? debug.step : -1;
     this.rcGraph.run(frame);
-    if (debug) {
-      this.outputGraph.runBeforeLast(frame);
-      this.drawDebug(frame, debug);
-    } else {
-      this.outputGraph.run(frame);
+    this.jfaStep = -1;
+    if (!debug || debug.view === "final") this.outputGraph.run(frame);
+    else this.drawDebug(frame, debug);
+    const probeIndex = debug?.view === "final" ? debug.probe : debug?.view === "cascade" ? debug.index : undefined;
+    if (probeIndex !== undefined && cursorX >= 0 && cursorY >= 0) {
+      const cascade = this.cascades[this.validIndex(probeIndex)];
+      this.debugViews!.drawRays(frame, cascade.level, cascade.phaseX, cascade.phaseY, cursorX, cursorY,
+        this.geometry, this.distance.texture, cascade.trace.texture);
     }
     if (timeMs !== undefined && this.probe) this.sampleProbe(frame, timeMs);
 
@@ -220,13 +251,13 @@ export class RcPipeline {
     this.historyPhaseY = this.cascades[0].phaseY;
     this.historyValid = true;
     this.lastLightRevision = frame.lightRevision;
-    this.lastBounceEnabled = frame.bounceEnabled;
+    this.lastBounceEnabled = bounce;
     this.frameIndex++;
   }
 
   private sampleProbe(frame: RenderFrame, timeMs: number): void {
     const probe = this.probe!;
-    if (this.probeFrame++ % 4 !== 0 || !probe.available
+    if (this.probeFrame++ % PROBE_READBACK_FRAMES !== 0 || !probe.available
         || !Number.isFinite(frame.probeX) || !Number.isFinite(frame.probeY)) return;
     const { level, phaseX, phaseY } = this.cascades[0];
     // Matches P9: world Y down is also increasing texel Y in the RC targets.
@@ -260,17 +291,43 @@ export class RcPipeline {
     }
   }
 
+  private validIndex(index: number): number {
+    return Number.isInteger(index) ? Math.max(0, Math.min(index, this.cascades.length - 1)) : 0;
+  }
+
   private drawDebug(frame: RenderFrame, debug: DebugOutput): void {
     const views = this.debugViews!;
-    if (debug.view === "scene") {
-      views.drawScene(debug.layer === "albedo" ? this.albedo : this.emission, debug.layer, frame);
-    } else if (debug.view === "distance") {
-      views.drawDistance(this.distance.texture, frame);
-    } else {
-      const index = Number.isInteger(debug.index) ? Math.max(0, Math.min(debug.index, this.cascades.length - 1)) : 0;
-      const cascade = this.cascades[index];
-      views.drawCascade(cascade.trace.texture, cascade.level.columns, cascade.level.rows);
+    switch (debug.view) {
+      case "jfa": break; // The selected jump is shown before its target is reused.
+      case "scene":
+        views.drawScene(debug.layer === "albedo" ? this.albedo : this.emission, debug.layer, frame);
+        break;
+      case "distance": views.drawDistance(this.distance.texture, frame); break;
+      case "normals": views.drawNormals(this.geometry, frame); break;
+      case "cascade": {
+        const cascade = this.cascades[this.validIndex(debug.index)];
+        views.drawCascade(cascade.trace.texture, cascade.level.columns, cascade.level.rows);
+        break;
+      }
+      case "indirect": {
+        const index = this.validIndex(debug.index);
+        if (index === 0) {
+          this.outputGraph.run(frame);
+          break;
+        }
+        const cascade = this.cascades[index];
+        const { target, directions } = views.assembleIndirect(index, cascade.merged!.texture, cascade.level.raySide);
+        this.lightWith(target.texture, cascade);
+        this.drawSpritesWith(frame, directions, cascade);
+        this.drawPost(frame);
+        break;
+      }
     }
+  }
+
+  measureRcScene(frame: RenderFrame, repetitions: number): number {
+    this.render(frame);
+    return this.measureBatch(frame, true, repetitions);
   }
 
   measureBatch(frame: RenderFrame, rcOnly: boolean, repetitions: number): number {
@@ -378,7 +435,8 @@ export class RcPipeline {
   }
 
   private cascadeCount(index: number): number {
-    return index % this.upperPeriod === 0 ? this.cascades.length : this.upperStart;
+    const period = this.amortize === undefined ? this.upperPeriod : this.amortize ? 4 : 1;
+    return index % period === 0 ? this.cascades.length : this.upperStart;
   }
 
   private updateProbePhases(frame: RenderFrame): void {
@@ -410,6 +468,7 @@ export class RcPipeline {
   }
 
   private readonly drawScene = (frame: RenderFrame): void => {
+    this.shared.uploadPaletteChanges();
     const dirty = this.shared.world.dirty;
     if (dirty) this.shared.uploadWorld(dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top);
     const u = this.use(this.programs.scene, this.scene);
@@ -462,15 +521,16 @@ export class RcPipeline {
     this.draw();
   };
 
-  private readonly drawJumps = (): void => {
+  private readonly drawJumps = (frame?: RenderFrame): void => {
     const gl = this.gl;
     let source = this.seedA;
     let target = this.seedB;
-    for (let jump = 64; jump >= 1; jump /= 2) {
+    for (let step = 0; step < JFA_JUMPS.length; step++) {
       const u = this.use(this.programs.jump, target);
       this.bind(u.uSeeds, 0, source.texture);
-      gl.uniform1i(u.uJump, jump);
+      gl.uniform1i(u.uJump, JFA_JUMPS[step]);
       this.draw();
+      if (step === this.jfaStep && frame) this.debugViews!.drawJump(target.texture, frame);
       const swap = source;
       source = target;
       target = swap;
@@ -499,7 +559,8 @@ export class RcPipeline {
       gl.uniform1f(u.uSpacing, level.spacing);
       gl.uniform1f(u.uBaseSpacing, this.config.baseSpacing);
       gl.uniform2f(u.uInterval, level.start, level.end);
-      gl.uniform1i(u.uBounce, Number(frame.bounceEnabled && this.historyValid));
+      gl.uniform1i(u.uBounce, Number(this.bounceEnabled && this.historyValid));
+      gl.uniform3f(u.uSky, this.sky.r, this.sky.g, this.sky.b);
       gl.uniform2f(u.uProbePhase, phaseX, phaseY);
       gl.uniform2f(u.uHistoryOffset, frame.zoneX - this.historyX, frame.zoneY - this.historyY);
       gl.uniform2f(u.uHistoryPhase, this.historyPhaseX, this.historyPhaseY);
@@ -531,23 +592,31 @@ export class RcPipeline {
   }
 
   private readonly drawLighting = (): void => {
+    this.lightWith(this.current.texture, this.cascades[0]);
+  };
+
+  private lightWith(irradiance: WebGLTexture, cascade: CascadeTargets): void {
     const u = this.use(this.programs.lighting, this.lighting);
     this.bind(u.uGeometry, 0, this.geometry);
     this.bind(u.uAlbedo, 1, this.albedo);
     this.bind(u.uEmission, 2, this.emission);
-    this.bind(u.uIrradiance, 3, this.current.texture);
+    this.bind(u.uIrradiance, 3, irradiance);
     this.bind(u.uDistance, 4, this.distance.texture);
     if (this.liquidMaterial !== undefined) this.bind(u.uSeeds, 5, this.seedB.texture);
-    this.gl.uniform1f(u.uSpacing, this.config.baseSpacing);
-    this.gl.uniform2f(u.uProbePhase, this.cascades[0].phaseX, this.cascades[0].phaseY);
+    this.gl.uniform1f(u.uSpacing, cascade.level.spacing);
+    this.gl.uniform2f(u.uProbePhase, cascade.phaseX, cascade.phaseY);
     this.draw();
-  };
+  }
 
   private readonly drawSprites = (frame: RenderFrame): void => {
-    const base = this.cascades[0];
-    this.shared.sprites!.draw(this.spriteProgram!, frame, this.lighting, this.directions,
-      this.config.baseSpacing, base.phaseX, base.phaseY, this.shared.vao);
+    this.drawSpritesWith(frame, this.directions, this.cascades[0]);
   };
+
+  private drawSpritesWith(frame: RenderFrame, directions: readonly WebGLTexture[], cascade: CascadeTargets): void {
+    if (!this.spriteProgram) return;
+    this.shared.sprites!.draw(this.spriteProgram, frame, this.lighting, directions,
+      cascade.level.spacing, cascade.phaseX, cascade.phaseY, this.shared.vao);
+  }
 
   private readonly drawPost = (frame: RenderFrame): void => {
     const gl = this.gl;

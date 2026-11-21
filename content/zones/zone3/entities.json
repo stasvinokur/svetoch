@@ -1,0 +1,149 @@
+{
+  "title": "III. Лавовая кузня",
+  "spawn": {
+    "x": 5.5,
+    "y": 43
+  },
+  "exit": {
+    "x": 294.5,
+    "y": 41
+  },
+  "checkpoints": [
+    {
+      "x": 41.5,
+      "y": 43
+    },
+    {
+      "x": 84.5,
+      "y": 43
+    },
+    {
+      "x": 120.5,
+      "y": 44
+    },
+    {
+      "x": 141.5,
+      "y": 43
+    },
+    {
+      "x": 183.5,
+      "y": 43
+    },
+    {
+      "x": 273.5,
+      "y": 42
+    }
+  ],
+  "lights": [
+    {
+      "x": 8.5,
+      "y": 41.75,
+      "color": "#ffa468",
+      "radius": 0.5,
+      "power": 2.8,
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      }
+    },
+    {
+      "x": 126,
+      "y": 40.5,
+      "color": "#ff8c4b",
+      "radius": 0.52,
+      "power": 3.4,
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      }
+    },
+    {
+      "x": 197,
+      "y": 42.5,
+      "color": "#cb8872",
+      "radius": 0.5,
+      "power": 3.5,
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      }
+    },
+    {
+      "x": 274.5,
+      "y": 40.75,
+      "color": "#ffb06e",
+      "radius": 0.48,
+      "power": 2.5,
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      }
+    },
+    {
+      "x": 294.5,
+      "y": 39,
+      "color": "#ffce87",
+      "radius": 0.55,
+      "power": 4.2,
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      }
+    }
+  ],
+  "pools": [
+    {
+      "x": 46,
+      "y": 46,
+      "width": 63,
+      "height": 4,
+      "material": 5
+    },
+    {
+      "x": 145,
+      "y": 46,
+      "width": 33,
+      "height": 4,
+      "material": 5
+    }
+  ],
+  "fireflies": [],
+  "pendulums": [
+    {
+      "x": 160.5,
+      "y": 23,
+      "length": 14.5,
+      "amplitude": 34,
+      "period": 4.8
+    }
+  ],
+  "levers": [
+    {
+      "x": 277,
+      "y": 38.75
+    }
+  ],
+  "hints": [
+    {
+      "x": 41,
+      "y": 40,
+      "width": 5,
+      "height": 3,
+      "kind": "jump"
+    },
+    {
+      "x": 275,
+      "y": 39.5,
+      "width": 4,
+      "height": 2.5,
+      "kind": "lever"
+    },
+    {
+      "x": 292,
+      "y": 39,
+      "width": 5,
+      "height": 2,
+      "kind": "action"
+    }
+  ]
+}

@@ -1,16 +1,21 @@
 import type { loadPyodide as loadPyodideType } from "pyodide";
-import { MAX_SCRIPT_COMMANDS } from "@domain/engine/scripting/script-limits";
-import { SCRIPT_HELP } from "./help";
-import { MAX_WORKER_TEXT_LENGTH, TRUNCATED_OUTPUT, type CellOutcome, type WorkerReply,
+import { MAX_SCRIPT_COMMANDS, MAX_SCRIPT_TIMERS, MIN_SCRIPT_TIMER_SECONDS } from "@domain/engine/scripting/script-limits";
+import { SCRIPT_HELP, WORLD_HELP } from "./help";
+import { MAX_WORKER_TEXT_LENGTH, TRUNCATED_OUTPUT, readOutcome, validateWorkerRequest, type CellOutcome, type WorkerReply,
   type WorkerRequest } from "./worker-protocol";
+import { validateTimers, WorkerTimers } from "./worker-timers";
 import svetoch from "./svetoch.py?raw";
 
 const send = (message: WorkerReply) => self.postMessage(message);
 const nativeFetch = globalThis.fetch.bind(globalThis);
 const nativeStreaming = WebAssembly.instantiateStreaming;
 const MAX_OUTPUT_LINES = 256;
-let runCell: ((source: string, firstId: number) => string) | undefined;
-let activeRunId: number | undefined;
+let runCell: ((mode: string, argument: string | boolean | number, firstId: number, snapshot: string) => string) | undefined;
+let active: { runId: number; timerId?: number } | undefined;
+let transaction: { runId: number; timerId?: number; ran: boolean } | undefined;
+let loading = false;
+let lastCellRun = 0;
+const timers = new WorkerTimers((runId, timerId) => send({ type: "timer-due", runId, timerId }));
 let outputChars = 0;
 let outputLines = 0;
 let outputTruncated = false;
@@ -90,7 +95,7 @@ class CellOutput {
   constructor(private readonly type: "output" | "error") {}
 
   readonly write = (buffer: Uint8Array): number => {
-    if (activeRunId === undefined) return buffer.length;
+    if (!active) return buffer.length;
     const remaining = outputLines < MAX_OUTPUT_LINES
       ? Math.max(0, MAX_WORKER_TEXT_LENGTH - outputChars - this.tail.length) : 0;
     const length = Math.min(buffer.length, remaining);
@@ -114,7 +119,7 @@ class CellOutput {
   }
 
   private line(text: string): void {
-    if (activeRunId === undefined) return;
+    if (!active) return;
     if (outputLines === MAX_OUTPUT_LINES || outputChars >= MAX_WORKER_TEXT_LENGTH) {
       outputTruncated = true;
       return;
@@ -123,7 +128,7 @@ class CellOutput {
     if (clipped.length < text.length) outputTruncated = true;
     outputChars += clipped.length;
     outputLines++;
-    send({ type: this.type, runId: activeRunId, text: clipped });
+    send({ type: this.type, ...active, text: clipped });
   }
 }
 
@@ -154,9 +159,12 @@ async function load(request: Extract<WorkerRequest, { type: "load" }>): Promise<
     pyodide.setStderr({ write: stderr.write });
     pyodide.FS.writeFile("svetoch.py", svetoch);
     pyodide.globals.set("_console_help", SCRIPT_HELP);
+    pyodide.globals.set("_world_help", WORLD_HELP);
     pyodide.globals.set("_console_limit", MAX_SCRIPT_COMMANDS);
+    pyodide.globals.set("_timer_limit", MAX_SCRIPT_TIMERS);
+    pyodide.globals.set("_timer_minimum", MIN_SCRIPT_TIMER_SECONDS);
     runCell = pyodide.runPython(
-      "from svetoch import create_console\ncreate_console(_console_help, _console_limit)",
+      "from svetoch import create_console\ncreate_console(_console_help, _world_help, _console_limit, _timer_limit, _timer_minimum)",
     );
     send({ type: "ready" });
   } catch (error) {
@@ -168,28 +176,52 @@ async function load(request: Extract<WorkerRequest, { type: "load" }>): Promise<
   }
 }
 
-self.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
-  const request = event.data;
+self.addEventListener("message", (event: MessageEvent<unknown>) => {
+  const request = validateWorkerRequest(event.data);
+  if (!request) return;
   if (request.type === "load") {
-    void load(request);
+    if (!loading && !runCell) {
+      loading = true;
+      void load(request);
+    }
     return;
   }
-  const { runId, source, firstId } = request;
-  activeRunId = runId;
+  if (!runCell) return;
+  const { runId } = request;
+  if (request.type === "commit") {
+    const pending = transaction;
+    if (!pending || runId !== pending.runId || request.timerId !== pending.timerId) return;
+    transaction = undefined;
+    if (pending.ran) timers.reconcile(validateTimers(JSON.parse(runCell("commit", request.accepted, 0, ""))));
+    send({ type: "settled", runId, timerId: pending.timerId, timers: timers.activeIds() });
+    return;
+  }
+  if (transaction) return;
+  if (request.type === "run") {
+    if (runId <= lastCellRun) return;
+    lastCellRun = runId;
+  }
+  const timerId = request.type === "timer-run" ? request.timerId : undefined;
+  active = { runId, timerId };
   outputChars = outputLines = 0;
   outputTruncated = false;
   let outcome: CellOutcome;
+  const ran = request.type === "run" || timers.take(runId, request.timerId);
   try {
-    if (!runCell) throw new Error("Python ещё загружается");
-    const { commands, result, error } = JSON.parse(runCell(source, firstId));
+    const { commands, result, error } = ran
+      ? JSON.parse(runCell(request.type === "run" ? "cell" : "timer",
+        request.type === "run" ? request.source : request.timerId, request.firstId, JSON.stringify(request.snapshot)))
+      : { commands: [], result: undefined, error: undefined };
     outcome = typeof error === "string" ? { type: "error", text: error }
-      : { type: "complete", commands, result: result ?? undefined };
+      : readOutcome({ type: "complete", commands, result: result ?? undefined })
+        ?? { type: "error", text: "Python вернул неверную пачку команд" };
   } catch (error) {
     outcome = { type: "error", text: String(error) };
   }
   stdout.finish();
   stderr.finish();
-  activeRunId = undefined;
-  if (outputTruncated) send({ type: "output", runId, text: TRUNCATED_OUTPUT });
-  send({ type: "done", runId, outcome });
+  active = undefined;
+  transaction = { runId, timerId, ran };
+  if (outputTruncated) send({ type: "output", runId, timerId, text: TRUNCATED_OUTPUT });
+  send({ type: "done", runId, timerId, outcome });
 });

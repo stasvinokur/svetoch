@@ -87,6 +87,9 @@ class EffectVoice {
       case AudioCue.land: duration = 0.21; volume = 0.60; peak = 270; end = 95; q = 0.65; break;
       case AudioCue.crystal: duration = 0.46; volume = 0.27; peak = end = crystalFrequency(note) * 2; q = 0; break;
       case AudioCue.firefly: duration = 0.53; volume = 0.10; peak = end = NOTES[note]; q = 0; break;
+      case AudioCue.forgeLever: duration = 0.18; volume = 0.64; peak = 1850; end = 320; q = 4.8; break;
+      case AudioCue.forgeSparks: duration = 0.47; volume = 0.49; peak = 5200; end = 1350; q = 1.7; break;
+      case AudioCue.lavaRespawn: duration = 0.30; volume = 0.42; peak = 1150; end = 180; q = 0.8; break;
     }
     const frequency = this.source(q === 0, now);
     frequency.setValueAtTime(peak, now);

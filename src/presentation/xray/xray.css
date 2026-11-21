@@ -57,3 +57,5 @@
 .xray-panel tbody th { font-weight: normal; }
 .xray-panel td:first-of-type { white-space: nowrap; }
 .xray-panel input { box-sizing: border-box; width: 100%; margin-top: 0.4rem; font: inherit; }
+
+.xray-panel [hidden] { display: none; }

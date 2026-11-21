@@ -8,6 +8,7 @@ export const HintEvent = {
   jump: 8,
   action: 16,
   crystal: 32,
+  lever: 64,
 } as const;
 
 const THROW_DELAY = 1;
@@ -37,15 +38,15 @@ export class HintPolicy {
     this.idleSince = 0;
   }
 
-  update(time: number, x: number, y: number, events: number, atExit: boolean): void {
+  update(time: number, x: number, y: number, events: number, atExit: boolean, nearLever = false): void {
     if (events & HintEvent.throw && !(this.used & HintEvent.throw)) this.firstThrowAt = time;
     this.used |= events;
     if (events) this.idleSince = time;
     this.showDirection = time - this.idleSince + TIME_EPSILON >= IDLE_DELAY;
-    this.active = this.choose(time, x, y, atExit);
+    this.active = this.choose(time, x, y, atExit, nearLever);
   }
 
-  private choose(time: number, x: number, y: number, atExit: boolean): HintKind | null {
+  private choose(time: number, x: number, y: number, atExit: boolean, nearLever: boolean): HintKind | null {
     if (atExit && !(this.used & HintEvent.action)) return "action";
     const canThrow = !(this.used & HintEvent.throw) && time + TIME_EPSILON >= THROW_DELAY;
     const canColor = !(this.used & HintEvent.color)
@@ -55,6 +56,7 @@ export class HintPolicy {
       if (!overlaps(x, y, hint) || this.used & HintEvent[hint.kind]) continue;
       if (hint.kind === "throw" && (!this.regionalThrow || !canThrow)) continue;
       if (hint.kind === "color" && (!this.regionalColor || !canColor)) continue;
+      if (hint.kind === "lever" && !nearLever) continue;
       return hint.kind;
     }
     if (!this.regionalThrow && canThrow) return "throw";

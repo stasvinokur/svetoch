@@ -1,17 +1,25 @@
+import { EMPTY_SCRIPT_SNAPSHOT, type ScriptSnapshot } from "@app/dto/script-snapshot";
 import type { ScriptEvent, ScriptRuntime, ScriptRuntimeState } from "@app/ports/script-runtime";
 import { MAX_SCRIPT_COMMANDS } from "@domain/engine/scripting/script-limits";
 import { runPyLite } from "./py-lite";
+import { MAX_SOURCE_LENGTH } from "./worker-protocol";
 
 export interface PythonSession {
   run(source: string, firstId: number, emit: (event: ScriptEvent) => void): Promise<void>;
   close(): void;
 }
 
-export type PythonLoader = (
-  progress: (loaded: number, total: number) => void, signal: AbortSignal,
-) => Promise<PythonSession>;
+export interface PythonSessionEvents {
+  snapshot(): ScriptSnapshot;
+  allocateIds(): number;
+  emit(event: ScriptEvent): void;
+  timers(count: number): void;
+  failed(error: Error): void;
+}
 
-const MAX_SOURCE_LENGTH = 32_768;
+export type PythonLoader = (
+  progress: (loaded: number, total: number) => void, signal: AbortSignal, events: PythonSessionEvents,
+) => Promise<PythonSession>;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -23,8 +31,17 @@ export class FallbackScriptRuntime implements ScriptRuntime {
   private session?: PythonSession;
   private running?: (event: ScriptEvent) => void;
   private nextId = 1;
+  private emitTimer?: (event: ScriptEvent) => void;
 
-  constructor(private readonly loader: PythonLoader, private readonly timeoutMs = 8_000) {}
+  constructor(private readonly loader: PythonLoader, private readonly timeoutMs = 8_000,
+    private readonly snapshot: () => ScriptSnapshot = () => EMPTY_SCRIPT_SNAPSHOT,
+  ) {}
+
+  private allocateIds(): number {
+    const firstId = this.nextId;
+    this.nextId += MAX_SCRIPT_COMMANDS;
+    return firstId;
+  }
 
   watch(listener: (state: ScriptRuntimeState) => void): void {
     this.listener = listener;
@@ -48,10 +65,25 @@ export class FallbackScriptRuntime implements ScriptRuntime {
       const deadline = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("истекло время загрузки")), this.timeoutMs);
       });
+      let loadedSession: PythonSession | undefined;
       const incoming = this.loader((loaded, total) => {
         if (controller.signal.aborted || this.state.status !== "loading") return;
         this.set({ ...this.state, loaded, total });
-      }, controller.signal).then((session) => {
+      }, controller.signal, {
+        snapshot: this.snapshot,
+        allocateIds: () => this.allocateIds(),
+        emit: (event) => { if (loadedSession && this.session === loadedSession) this.emitTimer?.(event); },
+        timers: (timers) => {
+          if (loadedSession && this.session === loadedSession && this.state.timers !== timers) this.set({ ...this.state, timers });
+        },
+        failed: (error) => {
+          if (!loadedSession || this.session !== loadedSession) return;
+          this.session = undefined;
+          this.emitTimer?.({ type: "error", text: error.message });
+          this.set({ status: "failed", source: "py-lite", loaded: 0, total: 0, error: error.message });
+        },
+      }).then((session) => {
+        loadedSession = session;
         if (controller.signal.aborted) session.close();
         return session;
       });
@@ -75,8 +107,7 @@ export class FallbackScriptRuntime implements ScriptRuntime {
       emit({ type: "error", text: `Ячейка длиннее ${MAX_SOURCE_LENGTH} символов` });
       return;
     }
-    const firstId = this.nextId;
-    this.nextId += MAX_SCRIPT_COMMANDS;
+    const firstId = this.allocateIds();
     const session = this.session;
     if (!session) {
       try {
@@ -88,7 +119,7 @@ export class FallbackScriptRuntime implements ScriptRuntime {
       }
       return;
     }
-    this.running = emit;
+    this.emitTimer = this.running = emit;
     this.set({ ...this.state, status: "running" });
     void session.run(source, firstId, (event) => {
       if (this.session === session) emit(event);
@@ -106,13 +137,13 @@ export class FallbackScriptRuntime implements ScriptRuntime {
   }
 
   interrupt(): void {
-    if (!this.running || !this.session) return;
-    const emit = this.running;
-    this.running = undefined;
     const session = this.session;
+    if (!session || (!this.running && !this.state.timers)) return;
+    const emit = this.running ?? this.emitTimer;
+    this.running = this.emitTimer = undefined;
     this.session = undefined;
     session.close();
-    emit({ type: "error", text: "Выполнение остановлено. Python перезапускается, переменные сброшены." });
+    emit?.({ type: "error", text: "Выполнение остановлено. Python перезапускается, переменные сброшены." });
     void this.loadOwn();
   }
 }

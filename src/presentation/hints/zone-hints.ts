@@ -9,6 +9,7 @@ const HINT_TEXT: Record<HintKind, string> = {
   color: "1–4 или колесо — цвет огня",
   jump: "Пробел — прыжок. Удерживайте для высокого прыжка.",
   crystal: "E — зажечь кристалл",
+  lever: "E — рычаг",
   action: "E — выйти из пещеры",
 };
 

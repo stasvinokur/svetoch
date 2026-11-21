@@ -1,6 +1,7 @@
 import type { LinearColor } from "@domain/engine/lighting/color";
 import type { Player } from "./player";
-import { BLOCK_SIZE, type ZonePoint } from "./zone";
+import { interactionDistanceSquared, INTERACT_RANGE_SQUARED } from "./interaction-range";
+import type { ZonePoint } from "./zone";
 
 export const MAX_CRYSTALS = 32;
 export const CRYSTAL_VOICES = 3;
@@ -15,7 +16,6 @@ const STRIKE_HOLD = 1.6;
 const PULSE = 0.32;
 const DARK = 0.07;
 const FULL_LIGHT = 0.65;
-const INTERACT_RANGE_SQUARED = (2 * BLOCK_SIZE) ** 2;
 
 export interface Crystal extends ZonePoint {
   readonly color: LinearColor;
@@ -96,13 +96,10 @@ export class Crystals {
   }
 
   interact(player: Pick<Player, "x" | "y" | "halfWidth" | "height">): number {
-    const top = player.y - player.height;
     let nearest = -1;
     let distanceSquared = INTERACT_RANGE_SQUARED;
     for (let i = 0; i < this.entities.length; i++) {
-      const dx = Math.max(0, Math.abs(this.x[i] - player.x) - player.halfWidth);
-      const dy = Math.max(0, top - this.y[i], this.y[i] - player.y);
-      const d = dx * dx + dy * dy;
+      const d = interactionDistanceSquared(player, this.x[i], this.y[i]);
       if (d <= INTERACT_RANGE_SQUARED && (nearest < 0 || d < distanceSquared)) {
         nearest = i;
         distanceSquared = d;

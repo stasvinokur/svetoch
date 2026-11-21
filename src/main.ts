@@ -1,4 +1,5 @@
 import { InputAction } from "@app/dto/input-state";
+import type { ScriptSnapshot } from "@app/dto/script-snapshot";
 import { RenderFrame } from "@app/dto/render-frame";
 import { AdaptiveQuality } from "@app/engine/adaptive-quality";
 import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
@@ -9,15 +10,19 @@ import { guessQuality, type CalibrationSamples } from "@app/engine/quality-calib
 import { parsePreset, presetStep, QUALITY_STEPS, type QualityStep } from "@app/engine/quality-policy";
 import type { RefreshInterval } from "@app/engine/refresh-interval";
 import { XRay } from "@app/engine/xray";
+import { drawXRayLights, XRAY_LIGHT_COUNT } from "@app/engine/xray-lights";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
 import { LoadZone, type LoadedZone } from "@app/game/load-zone";
 import { ZoneAudio } from "@app/game/zone-audio";
-import { ZoneNavigation, type PlayableZone } from "@app/game/zone-navigation";
+import { parsePlayableZone, ZoneNavigation, type PlayableZone } from "@app/game/zone-navigation";
 import { ZoneScene } from "@app/game/zone-scene";
 import { MAX_EXTRA_LIGHTS, SandboxScene } from "@app/game/sandbox-scene";
 import type { AudioOutput } from "@app/ports/audio-output";
+import type { DebugView } from "@app/ports/renderer-debug";
 import type { RendererState } from "@app/ports/renderer";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
+import type { ScriptCommand } from "@domain/engine/scripting/script-command";
+import { VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
 import { FixedStep } from "@domain/engine/sim/fixed-step";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
 import { formatVersion } from "@domain/game/version";
@@ -50,6 +55,8 @@ import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
 import zoneMaterials from "../assets/zones/zone1/material.png?url&no-inline";
 import grottoManifest from "../assets/zones/zone2/zone.json?url&no-inline";
 import grottoMaterials from "../assets/zones/zone2/material.png?url&no-inline";
+import forgeManifest from "../assets/zones/zone3/zone.json?url&no-inline";
+import forgeMaterials from "../assets/zones/zone3/material.png?url&no-inline";
 import palette from "../content/materials.json";
 import player from "../content/player.json";
 import { version } from "../package.json";
@@ -57,17 +64,18 @@ import "./demo.css";
 
 function loadPlayableZone(id: PlayableZone): Promise<LoadedZone> {
   const loader = id === "zone2" ? new BrowserZoneAssets(grottoManifest, grottoMaterials)
-    : new BrowserZoneAssets(zoneManifest, zoneMaterials);
+    : id === "zone3" ? new BrowserZoneAssets(forgeManifest, forgeMaterials)
+      : new BrowserZoneAssets(zoneManifest, zoneMaterials);
   return new LoadZone(loader, palette).execute();
 }
 
-function renderScene(scene: ZoneScene | SandboxScene, readPlayerLight: boolean): RadianceScene {
+function renderScene(scene: ZoneScene | SandboxScene, readPlayerLight: boolean, extraCapacity = 0): RadianceScene {
   const game = scene instanceof ZoneScene ? scene : null;
   const zone = game?.zone;
   return {
     world: scene.world,
     materials: zone?.materials ?? SANDBOX_MATERIALS,
-    emitterCapacity: scene.emitterCapacity,
+    emitterCapacity: scene.emitterCapacity + extraCapacity,
     outsideMaterial: zone?.stone,
     liquidMaterial: zone?.liquid,
     spriteCapacity: game?.spriteCapacity,
@@ -119,6 +127,8 @@ function startCore(screen: DemoScreen, context: GlContext): void {
 function mountPythonConsole(
   screen: DemoScreen, hud: HTMLElement, getGame: () => ZoneScene,
   available: () => boolean, onOpenChange: (open: boolean) => void,
+  snapshot: () => ScriptSnapshot, apply: (game: ZoneScene, command: ScriptCommand) => void,
+  resetSettings: () => void,
 ) {
   const button = document.createElement("button");
   button.type = "button";
@@ -148,10 +158,10 @@ function mountPythonConsole(
       import("@app/engine/apply-script-commands"),
       import("@ui/console/python-console"),
     ]).then(([{ createScriptRuntime }, { ApplyScriptCommands }, { PythonConsole }]) => {
-      const runtime = createScriptRuntime();
+      const runtime = createScriptRuntime(snapshot);
       const game = getGame();
       commands = new ApplyScriptCommands(runtime, game.world.width, game.world.height,
-        BLOCK_SIZE, game.applyScriptCommand);
+        BLOCK_SIZE, (command) => apply(game, command), new Map(palette.map(({ name, id }) => [name, id])));
       game.beginScriptStep = commands.beginStep;
       panel = new PythonConsole(screen.stage, runtime, commands, () => show(false));
       panel.show(open);
@@ -182,10 +192,14 @@ function mountPythonConsole(
   return {
     isOpen: () => open,
     close: () => show(false),
-    reset: () => commands?.reset(),
+    reset(): void {
+      commands?.reset();
+      resetSettings();
+    },
     setGame(game: ZoneScene): void {
       if (!commands) return;
-      commands.setTarget(game.world.width, game.world.height, game.applyScriptCommand);
+      commands.setTarget(game.world.width, game.world.height, (command) => apply(game, command));
+      resetSettings();
       game.beginScriptStep = commands.beginStep;
     },
   };
@@ -243,20 +257,44 @@ function startRadiance(
   }
   if (game) exposeZone(game);
   const bench = recording ? new BenchmarkRun(seconds, scene, game !== null) : null;
-  let frame = new RenderFrame(game?.spriteCapacity ?? 0, scene.emitterCapacity, game?.crystals.entities.length);
+  const extraCapacity = sandbox && !recording ? XRAY_LIGHT_COUNT : 0;
+  let frame = new RenderFrame(game?.spriteCapacity ?? 0, scene.emitterCapacity + extraCapacity, game?.crystals.entities.length);
   const clock = new PerformanceClock();
   const metrics = new BrowserFrameMetrics();
   const scheduler = new RafScheduler(metrics.observeRaf);
-  const renderer = new RadianceRenderer(context, canvas, renderScene(scene, game !== null && !recording),
+  const renderer = new RadianceRenderer(context, canvas, renderScene(scene, game !== null && !recording, extraCapacity),
     QUALITY_STEPS[step], forceByte, metrics);
   step = presetStep(renderer.lightingPreset);
   forceByte = renderer.forcedByte;
   if (game) game.probe = renderer;
-  const xrayState = new XRay(renderer);
+  let sandboxStress = false;
+  const setStress = (enabled: boolean): void => {
+    if (game) game.xrayLights = enabled;
+    else sandboxStress = enabled;
+    renderer.invalidateCascades();
+  };
+  const xrayState = new XRay(renderer, recording ? undefined : setStress);
+  let cursorX = -1, cursorY = -1;
+  const trackCursor = (event: PointerEvent): void => {
+    const bounds = canvas.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    cursorX = x >= 0 && x < 1 && y >= 0 && y < 1 ? x : -1;
+    cursorY = cursorX < 0 ? -1 : y;
+    renderer.setDebugPointer(cursorX, cursorY);
+  };
+  const clearCursor = (): void => {
+    cursorX = cursorY = -1;
+    renderer.setDebugPointer(-1, -1);
+  };
+  canvas.addEventListener("pointermove", trackCursor);
+  canvas.addEventListener("pointerdown", trackCursor);
+  canvas.addEventListener("pointerleave", clearCursor);
+  window.addEventListener("blur", clearCursor);
   const navigation = new ZoneNavigation(loadPlayableZone, activateZone);
   const menu = game && !recording ? new GameMenu(screen, toggleMenu, restartZone, chooseZone) : null;
   const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game, menu?.settings);
-  const zoneHud = menu ? new ZoneHud(screen.stage, hud.panel, () => chooseZone("zone2")) : null;
+  const zoneHud = menu ? new ZoneHud(screen.stage, hud.panel, chooseZone) : null;
   if (game) zoneHud?.setZone(game.zone.definition.id);
   const hints = menu ? new ZoneHints(screen.stage) : null;
   const zoneAudio = game && audio ? new ZoneAudio(audio, renderer, game.zone.definition.id, seed) : null;
@@ -279,11 +317,16 @@ function startRadiance(
   let prepared = legacySync;
   let published = false;
 
+  const fixedStep = new FixedStep();
+  const buildLiveFrame = (destination: RenderFrame, alpha: number): void => {
+    scene.buildFrame(destination, alpha);
+    if (sandboxStress) drawXRayLights(destination, destination.cameraX + VIEW_WIDTH / 2, destination.cameraY + VIEW_HEIGHT / 2);
+  };
   const loop = new FrameOrchestrator(
-    scheduler, new FixedStep(), renderer, frame, (dt) => scene.simulate(dt),
+    scheduler, fixedStep, renderer, frame, (dt) => scene.simulate(dt),
     bench ? (destination, _alpha, time) => {
       if (bench.buildFrame(destination, time)) renderer.resetGpuSamples();
-    } : (destination, alpha) => scene.buildFrame(destination, alpha),
+    } : buildLiveFrame,
     () => {
       if (!session.render) return;
       hasFrame = true;
@@ -441,6 +484,37 @@ function startRadiance(
     }
   };
 
+  const measureStress = (): void => {
+    if (!hasFrame || !session.render) return;
+    const alpha = fixedStep.alpha;
+    loop.stop();
+    const before = new Float64Array(3), after = new Float64Array(3);
+    const sample = (enabled: boolean): number => {
+      setStress(enabled);
+      frame.clear();
+      buildLiveFrame(frame, alpha);
+      renderer.resetLightingHistory();
+      return renderer.measureRcScene(frame, 4);
+    };
+    try {
+      for (let i = 0; i < before.length; i++) {
+        before[i] = sample(false);
+        after[i] = sample(true);
+      }
+      xrayState.rcBefore = before.sort()[1];
+      xrayState.rcAfter = after.sort()[1];
+    } catch (error) {
+      console.warn(error);
+    } finally {
+      setStress(xrayState.stressEnabled);
+      frame.clear();
+      buildLiveFrame(frame, alpha);
+      renderer.resetLightingHistory();
+      renderer.render(frame);
+      syncLoop();
+    }
+  };
+
   const refresh = () => {
     if (!session.tabVisible) return;
     if (session.calibration && hasFrame && !prepared) prepare();
@@ -462,7 +536,7 @@ function startRadiance(
         samples: calibrationSamples,
       }, applyAdaptiveStep);
     }
-    hud.refresh(now, renderer.format, scene.selectedColor, scene.bounceEnabled);
+    hud.refresh(now, renderer.format, scene.selectedColor, xrayState.bounce);
     updateGameHud();
     if (xray.isOpen && snapshot) {
       const canMeasure = session.render && hasFrame && (!legacyBenchmark || legacyBenchmark.complete) && (!recording || published);
@@ -481,7 +555,7 @@ function startRadiance(
     () => {
       measureXRay();
       refresh();
-    }, () => overlaysAvailable() && !(consolePanel?.isOpen() ?? false));
+    }, () => overlaysAvailable() && !(consolePanel?.isOpen() ?? false), measureStress);
 
   function setMenuOpen(open: boolean): void {
     if (!menu) return;
@@ -551,9 +625,98 @@ function startRadiance(
     else if (menu) setMenuOpen(!menu.isOpen);
   }
 
+  function setManualPreset(preset: LightingPreset): void {
+    if (applyStep(presetStep(preset), forceByte)) {
+      updateSession("quality-fixed");
+      selectAtStartup = false;
+      legacyBenchmark?.restart();
+    }
+    hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
+  }
+
+  let pendingPreset: LightingPreset | undefined;
+  let pendingView: DebugView | undefined;
+  let scriptUiQueued = false;
+  const flushScriptUi = (): void => {
+    scriptUiQueued = false;
+    if (pendingPreset) setManualPreset(pendingPreset);
+    if (pendingView) xray.showView(pendingView);
+    pendingPreset = pendingView = undefined;
+  };
+
+  const applyScript = (target: ZoneScene, command: ScriptCommand): void => {
+    switch (command.type) {
+      case "material": renderer.setMaterial(command.material, command.color, command.glow); break;
+      case "sky": renderer.setSky(command.color); break;
+      case "speed": fixedStep.timeScale = command.value; break;
+      case "bounce":
+        renderer.setScriptBounce(command.value);
+        xrayState.useSceneBounce();
+        break;
+      case "preset":
+      case "view":
+        if (command.type === "preset") pendingPreset = command.value;
+        else pendingView = command.value;
+        if (!scriptUiQueued) {
+          scriptUiQueued = true;
+          queueMicrotask(flushScriptUi);
+        }
+        break;
+      default:
+        target.applyScriptCommand(command);
+        if (command.type === "teleport") renderer.resetLightingHistory();
+    }
+  };
+
+  const scriptSnapshot = (): ScriptSnapshot => {
+    const target = game!;
+    const x = Math.floor(target.player.x);
+    const { pixels, width, height } = target.world;
+    const lava = palette.find(({ name }) => name === "lava")?.id;
+    let lavaY = null;
+    if (lava !== undefined && x >= 0 && x < width) {
+      for (let y = Math.max(0, Math.floor(target.player.y)); y < height; y++) {
+        if (pixels[y * width + x] !== lava) continue;
+        lavaY = y / BLOCK_SIZE;
+        break;
+      }
+    }
+    const cadence = metrics.snapshot(clock.now(), renderer.timerReliability === "reliable");
+    const passes = renderer.readPassTimings().passesMs;
+    let rc = 0;
+    let count = 0;
+    for (const [name, ms] of Object.entries(passes)) {
+      if (/^P[3-8] /.test(name) && ms !== null) {
+        rc += ms;
+        count++;
+      }
+    }
+    return {
+      player: { x: target.player.x / BLOCK_SIZE, y: target.player.y / BLOCK_SIZE },
+      cursor: cursorX < 0 ? null : {
+        x: (frame.cameraX + cursorX * VIEW_WIDTH) / BLOCK_SIZE,
+        y: (frame.cameraY + cursorY * VIEW_HEIGHT) / BLOCK_SIZE,
+      },
+      cam: { x: frame.cameraX / BLOCK_SIZE, y: frame.cameraY / BLOCK_SIZE },
+      lavaY,
+      speed: fixedStep.timeScale,
+      gi: {
+        preset: renderer.lightingPreset, format: renderer.format, rc_ms: count === 6 ? rc : null,
+        fps: cadence.frameP50 && cadence.frameP50 > 0 ? 1000 / cadence.frameP50 : null,
+        emitters: frame.emitterCount, bounce: xrayState.bounce, view: xray.isOpen ? xrayState.view : "final",
+      },
+    };
+  };
+
+  const resetScript = (): void => {
+    fixedStep.timeScale = 1;
+    pendingPreset = pendingView = undefined;
+    renderer.resetScriptLighting();
+  };
+
   if (game && zoneHud && menu) {
     consolePanel = mountPythonConsole(screen, zoneHud.panel, () => game!, overlaysAvailable,
-      (open) => updateSession(open ? "console-opened" : "console-closed"));
+      (open) => updateSession(open ? "console-opened" : "console-closed"), scriptSnapshot, applyScript, resetScript);
     menu.mountToggle(zoneHud.panel);
     zoneHud.addSeparators();
     menu.mute.addEventListener("change", () => zoneAudio?.setMuted(menu.mute.checked));
@@ -580,11 +743,7 @@ function startRadiance(
       updateSession("quality-auto");
       selectAtStartup = true;
       prepared = false;
-    } else if (next && applyStep(presetStep(next), forceByte)) {
-      updateSession("quality-fixed");
-      selectAtStartup = false;
-      legacyBenchmark?.restart();
-    }
+    } else if (next) setManualPreset(next);
     hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
     if (!menu?.isOpen) canvas.focus({ preventScroll: true });
   });
@@ -598,6 +757,7 @@ function startRadiance(
     canvas.focus({ preventScroll: true });
   });
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearCursor();
     updateSession(document.hidden ? "tab-hidden" : "tab-visible");
     bench?.resetFrameTime();
     renderer.resetGpuSamples();
@@ -711,7 +871,7 @@ async function start(context: GlContext): Promise<void> {
   });
   try {
     const zone = loadingZone
-      ? await loadPlayableZone(params.get("zone") === "zone2" ? "zone2" : "zone1")
+      ? await loadPlayableZone(parsePlayableZone(params.get("zone")))
       : null;
     loadingZone = false;
     if (core) startCore(screen, context);

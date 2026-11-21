@@ -1,3 +1,4 @@
+import { nextPlayableZone, type PlayableZone } from "@app/game/zone-navigation";
 import "./hud.css";
 
 const COLOR_NAMES = ["Оранжевый", "Циан", "Красный", "Фиолетовый"];
@@ -10,8 +11,9 @@ export class ZoneHud {
   private readonly next = document.createElement("button");
   private readonly upcoming = document.createElement("p");
   private previousColor = -1;
+  private nextZone: PlayableZone | undefined;
 
-  constructor(stage: HTMLElement, parent: HTMLElement, goNext: () => void) {
+  constructor(stage: HTMLElement, parent: HTMLElement, goNext: (id: PlayableZone) => void) {
     this.panel.className = "zone-hud";
     this.panel.setAttribute("aria-label", "Управление игрой");
     this.color.className = "zone-color light-color";
@@ -21,9 +23,8 @@ export class ZoneHud {
     const heading = document.createElement("h2");
     heading.textContent = "Зона пройдена";
     this.next.type = "button";
-    this.next.textContent = "Дальше → II. Кристальный грот";
-    this.next.addEventListener("click", goNext);
-    this.upcoming.textContent = "III — скоро";
+    this.next.addEventListener("click", () => { if (this.nextZone) goNext(this.nextZone); });
+    this.upcoming.textContent = "IV — скоро";
     this.finish.append(heading, this.duration, this.next, this.upcoming);
     stage.append(this.finish);
     parent.prepend(this.color, this.panel);
@@ -31,8 +32,11 @@ export class ZoneHud {
   }
 
   setZone(id: string): void {
-    this.next.hidden = id !== "zone1";
-    this.upcoming.hidden = id !== "zone2";
+    this.nextZone = nextPlayableZone(id);
+    this.next.hidden = this.nextZone === undefined;
+    this.next.textContent = this.nextZone === "zone3" ? "Дальше → III. Лавовая кузня"
+      : "Дальше → II. Кристальный грот";
+    this.upcoming.hidden = id !== "zone3";
   }
 
   addSeparators(): void {

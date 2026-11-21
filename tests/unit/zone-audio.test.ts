@@ -153,3 +153,19 @@ test("E plays the nearby crystal's note and singing follows charge from strikes 
   expect(sound.crystalVoice).toBe(-1);
   expect(sound.crystalLevel).toBe(0);
 });
+
+test("one lever strike sends a hit and a crackle, even if E is pressed again during the burst", () => {
+  const { world, terrain, water } = terrainFixture();
+  world.pixels.fill(1, world.width * 80);
+  const definition = { ...zoneFixture(), id: "zone3", levers: [{ x: 33, y: 66 }] };
+  const sound = new MemoryAudio();
+  const input = new MemoryInput();
+  const scene = new ZoneScene({ definition, world, terrain, materials: [], stone: 1, liquid: water },
+    config, input, 2);
+  scene.audio = new ZoneAudio(sound, new MemoryLight(), definition.id, 13);
+  for (let tick = 0; tick < 10; tick++) {
+    input.pressed = InputAction.interact;
+    scene.simulate(dt);
+  }
+  expect(sound.events.map(({ kind }) => kind)).toEqual([AudioCue.forgeLever, AudioCue.forgeSparks]);
+});

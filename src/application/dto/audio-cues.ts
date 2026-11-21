@@ -5,6 +5,9 @@ export const enum AudioCue {
   land,
   firefly,
   crystal,
+  forgeLever,
+  forgeSparks,
+  lavaRespawn,
 }
 
 /** One fixed step. Flare arrays use stable slots and zero level for silence. */

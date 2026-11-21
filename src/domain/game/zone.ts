@@ -2,6 +2,7 @@ import type { LinearColor } from "@domain/engine/lighting/color";
 import type { Material } from "@domain/engine/world/material";
 
 import type { Crystal } from "./crystals";
+import type { Pendulum } from "./pendulum";
 
 export const BLOCK_SIZE = 8;
 
@@ -28,7 +29,9 @@ export interface FireflySwarm extends ZonePoint {
   readonly towardsExit: boolean;
 }
 
-export type HintKind = "throw" | "color" | "jump" | "action" | "crystal";
+export type HintKind = "throw" | "color" | "jump" | "action" | "crystal" | "lever";
+
+export const MAX_FORGE_ENTITIES = 8;
 
 export interface ZoneDefinition {
   readonly id: string;
@@ -42,6 +45,8 @@ export interface ZoneDefinition {
   readonly pools: readonly (ZoneRect & { readonly material: number })[];
   readonly fireflies: readonly FireflySwarm[];
   readonly crystals: readonly Crystal[];
+  readonly pendulums?: readonly Pendulum[];
+  readonly levers?: readonly ZonePoint[];
   readonly hints: readonly (ZoneRect & { readonly kind: HintKind })[];
 }
 

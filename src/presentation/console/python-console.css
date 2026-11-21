@@ -3,7 +3,7 @@
   z-index: 1;
   inset: 0.5rem 0.5rem auto auto;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   gap: 0.5rem;
   width: min(27rem, calc(100% - 1rem));
   height: min(19rem, calc(100% - 1rem));
@@ -66,4 +66,25 @@
 @media (max-width: 36rem) {
   .python-console { height: min(17rem, 55vh); }
   .python-console textarea { height: 2.5rem; }
+}
+
+.python-console-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+:has(> .xray-panel:not([hidden])) > .python-console {
+  inset: 0.5rem auto auto 0.5rem;
+  width: min(27rem, calc(100% - 24rem));
+}
+
+@media (max-width: 52rem) {
+  :has(> .xray-panel:not([hidden])) > .python-console {
+    inset: auto auto 0.5rem 0.5rem;
+    width: min(27rem, calc(100% - 1rem));
+    height: min(16rem, 51%);
+  }
+
+  :has(> .python-console:not([hidden])) > .xray-panel { max-height: calc(48% - 0.5rem); }
 }

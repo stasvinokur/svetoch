@@ -194,3 +194,92 @@ test("a zone restart discards queued and in-flight lights and restores the scrip
   render();
   expect(frame.emitterCount).toBe(MAX_SCRIPT_LIGHTS);
 });
+
+const materials = new Map([["air", 0], ["stone", 1], ["iron", 7]]);
+const spawn = { type: "spawn", kind: "firefly", count: 10, x: null, y: 5 };
+const dig = { type: "dig", x: 5, y: 11, radius: 1 };
+const fill = { type: "fill", x: 4, y: 4, width: 2, height: 2, material: "iron" };
+const update = { type: "material", name: "stone", color: "red", glow: "#000066" };
+const sky = { type: "sky", color: "#33aa00" };
+const speed = { type: "speed", value: 0.25 };
+const teleport = { type: "teleport", x: 8, y: 8 };
+const preset = { type: "preset", value: "high" };
+const bounce = { type: "bounce", value: false };
+const view = { type: "view", value: "cascade" };
+const validateWorld = (batch: unknown) => validateScriptBatch(batch, 240, 120, BLOCK_SIZE, 0, materials);
+
+test("validates each world and control command in scene units", () => {
+  expect(validateWorld([spawn, dig, fill, update, sky, speed, teleport, preset, bounce, view]).commands).toMatchObject([
+    { type: "spawn", kind: "firefly", count: 10, x: null, y: 40 },
+    { type: "dig", x: 40, y: 88, radius: 8 },
+    { type: "fill", x: 32, y: 32, width: 16, height: 16, material: 7 },
+    { type: "material", material: 1, color: { r: 1, g: 0, b: 0 }, glow: { b: expect.any(Number) } },
+    { type: "sky", color: { r: expect.any(Number), g: expect.any(Number), b: 0 } },
+    speed, { type: "teleport", x: 64, y: 64 }, preset, bounce, view,
+  ]);
+});
+
+test.each([
+  [{ ...spawn, kind: "bird" }, "firefly"],
+  [{ ...spawn, count: 0 }, "положительным целым"],
+  [{ ...spawn, count: 1.5 }, "положительным целым"],
+  [{ ...spawn, x: Infinity }, "конечным числом"],
+  [{ ...dig, radius: -1 }, "r > 0"],
+  [{ ...fill, height: 0 }, "h > 0"],
+  [{ ...fill, material: "violet" }, "Неизвестный материал"],
+  [{ ...update, name: "unknown" }, "Неизвестный материал"],
+  [{ ...update, glow: 4 }, "Цвет"],
+  [{ ...sky, color: "transparent" }, "Цвет"],
+  [{ ...speed, value: 0.24 }, "от 0.25 до 2"],
+  [{ ...speed, value: 2.1 }, "от 0.25 до 2"],
+  [{ ...teleport, x: NaN }, "конечным числом"],
+  [{ ...preset, value: "__proto__" }, "Пресет"],
+  [{ ...bounce, value: "False" }, "True или False"],
+  [{ ...view, value: "other" }, "gi.view"],
+])("rejects invalid world and control commands", (command, error) => {
+  expect(() => validateWorld([command])).toThrow(error);
+});
+
+test("counts spawned objects along with commands and caps terrain edits per batch", () => {
+  expect(() => validateWorld([{ ...spawn, count: 499 }])).not.toThrow();
+  expect(() => validateWorld([{ ...spawn, count: 500 }])).toThrow("500");
+  expect(() => validateWorld([{ ...spawn, count: 499 }, flare])).toThrow("500");
+  expect(() => validateWorld([{ ...dig, radius: 8.1 }])).toThrow("16384");
+  expect(() => validateWorld([{ ...fill, width: 17, height: 16 }])).toThrow("16384");
+  expect(() => validateWorld([{ ...fill, width: 16, height: 16 }])).not.toThrow();
+  expect(() => validateWorld([{ ...fill, width: 16, height: 16 }, dig])).toThrow("16384");
+});
+
+test("queues world, palette, sky and game updates together and rejects an invalid batch atomically", () => {
+  const runtime = new MemoryScriptRuntime({
+    accepted: [dig, fill, spawn, update, sky, speed],
+    rejected: [update, { ...fill, width: 1000 }],
+  });
+  const expected = validateWorld([dig, fill, spawn, update, sky, speed]).commands;
+  const { zone, frame, render } = setup(runtime);
+  const fake = { material: null as unknown, sky: null as unknown, speed: 1 };
+  const commands = new ApplyScriptCommands(runtime, 240, 120, BLOCK_SIZE, (command) => {
+    switch (command.type) {
+      case "material": fake.material = command; break;
+      case "sky": fake.sky = command.color; break;
+      case "speed": fake.speed = command.value; break;
+      default: zone.applyScriptCommand(command);
+    }
+  }, materials);
+  zone.beginScriptStep = commands.beginStep;
+  zone.world.clearDirty();
+  const events: ScriptEvent[] = [];
+  commands.run("accepted", (event) => events.push(event));
+  commands.run("rejected", (event) => events.push(event));
+  expect(zone.world.dirty).toBeNull();
+  expect(fake.speed).toBe(1);
+  zone.simulate(dt);
+  render();
+  expect(zone.world.pixels[88 * 240 + 40]).toBe(0);
+  expect(zone.world.pixels[32 * 240 + 32]).toBe(7);
+  expect(zone.world.dirty).toMatchObject({ left: 32, top: 32, right: 48, bottom: 96 });
+  expect(frame.emitterCount).toBe(10);
+  expect(frame.droppedEmitters).toBe(0);
+  expect(fake).toEqual({ material: expected[3], sky: expected[4].type === "sky" && expected[4].color, speed: 0.25 });
+  expect(events.map(({ type }) => type)).toEqual(["complete", "error"]);
+});

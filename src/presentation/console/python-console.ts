@@ -1,9 +1,10 @@
 import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
 import type { ScriptEvent, ScriptRuntime, ScriptRuntimeState, ScriptSource } from "@app/ports/script-runtime";
+import { EXAMPLES } from "./examples";
 import "./python-console.css";
 
 const SOURCES: Record<ScriptSource, string> = {
-  own: "свой сервер", cdn: "CDN jsDelivr", "py-lite": "py-lite",
+  own: "свой сервер", "py-lite": "py-lite",
 };
 
 function button(label: string): HTMLButtonElement {
@@ -21,10 +22,12 @@ export class PythonConsole {
   private readonly progress = document.createElement("progress");
   private readonly stop = button("Стоп");
   private readonly retry = button("Повторить");
+  private readonly examples: HTMLButtonElement[] = [];
   private readonly history: string[] = [];
   private historyIndex = 0;
   private draft = "";
   private running = false;
+  private timers = 0;
   private started = false;
   private announcedSource: ScriptSource | null = null;
 
@@ -80,7 +83,22 @@ export class PythonConsole {
       this.input.focus();
     });
     closeButton.addEventListener("click", close);
-    this.root.append(toolbar, loading, this.log, prompt);
+    const examples = document.createElement("div");
+    examples.className = "python-console-examples";
+    examples.setAttribute("role", "group");
+    examples.setAttribute("aria-label", "Примеры Python");
+    for (const example of EXAMPLES) {
+      const run = button(example.label);
+      if (example.python) run.title = "Требуется загруженный Python";
+      run.addEventListener("click", () => {
+        this.input.value = example.source;
+        this.execute();
+        this.input.focus({ preventScroll: true });
+      });
+      this.examples.push(run);
+      examples.append(run);
+    }
+    this.root.append(toolbar, loading, this.log, examples, prompt);
     stage.append(this.root);
     runtime.watch(this.updateState);
   }
@@ -96,7 +114,7 @@ export class PythonConsole {
   }
 
   interrupt(): boolean {
-    if (!this.running) return false;
+    if (!this.running && this.timers === 0) return false;
     this.runtime.interrupt();
     return true;
   }
@@ -104,7 +122,11 @@ export class PythonConsole {
   private readonly updateState = (state: ScriptRuntimeState): void => {
     const loading = state.status === "loading";
     this.running = state.status === "running";
-    this.stop.disabled = !this.running;
+    this.timers = state.timers ?? 0;
+    this.stop.disabled = !this.running && this.timers === 0;
+    for (let i = 0; i < this.examples.length; i++) {
+      this.examples[i].disabled = this.running || (EXAMPLES[i].python && state.status !== "ready");
+    }
     this.retry.hidden = state.status !== "failed";
     this.progress.hidden = !loading;
     this.status.classList.toggle("python-console-error", state.error !== undefined);
@@ -121,7 +143,8 @@ export class PythonConsole {
     } else if (state.status === "failed") {
       this.status.textContent = `${state.error} Доступен py-lite.`;
     } else {
-      this.status.textContent = this.running ? "Выполняется…" : `Python готов · ${source}`;
+      this.status.textContent = this.running ? "Выполняется…" : `Python готов · ${source}`
+        + (this.timers ? ` · таймеры: ${this.timers}` : "");
     }
     if (state.source && (state.status === "ready" || state.status === "failed")
         && state.source !== this.announcedSource) {
@@ -145,20 +168,24 @@ export class PythonConsole {
     } else this.append(event.text, event.type);
   };
 
+  private execute(): void {
+    if (this.running) return;
+    const source = this.input.value.trimEnd();
+    if (!source.trim()) return;
+    this.append(`>>> ${source}`, "command");
+    this.history.push(source);
+    if (this.history.length > 50) this.history.shift();
+    this.historyIndex = this.history.length;
+    this.draft = this.input.value = "";
+    this.commands.run(source, this.onEvent);
+  }
+
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (event.isComposing) return;
     event.stopPropagation();
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (this.running || event.repeat) return;
-      const source = this.input.value.trimEnd();
-      if (!source.trim()) return;
-      this.append(`>>> ${source}`, "command");
-      this.history.push(source);
-      if (this.history.length > 100) this.history.shift();
-      this.historyIndex = this.history.length;
-      this.draft = this.input.value = "";
-      this.commands.run(source, this.onEvent);
+      if (!event.repeat) this.execute();
     } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       const { value, selectionStart, selectionEnd } = this.input;
       if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || selectionStart !== selectionEnd) return;

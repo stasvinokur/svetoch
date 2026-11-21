@@ -1,0 +1,154 @@
+{
+  "checkpoints": [
+    {
+      "x": 332.0,
+      "y": 344
+    },
+    {
+      "x": 676.0,
+      "y": 344
+    },
+    {
+      "x": 964.0,
+      "y": 352
+    },
+    {
+      "x": 1132.0,
+      "y": 344
+    },
+    {
+      "x": 1468.0,
+      "y": 344
+    },
+    {
+      "x": 2188.0,
+      "y": 336
+    }
+  ],
+  "exit": {
+    "x": 2356.0,
+    "y": 328
+  },
+  "fireflies": [],
+  "height": 416,
+  "hints": [
+    {
+      "height": 24,
+      "kind": "jump",
+      "width": 40,
+      "x": 328,
+      "y": 320
+    },
+    {
+      "height": 20.0,
+      "kind": "lever",
+      "width": 32,
+      "x": 2200,
+      "y": 316.0
+    },
+    {
+      "height": 16,
+      "kind": "action",
+      "width": 40,
+      "x": 2336,
+      "y": 312
+    }
+  ],
+  "id": "zone3",
+  "levers": [
+    {
+      "x": 2216,
+      "y": 310.0
+    }
+  ],
+  "lights": [
+    {
+      "color": "#ffa468",
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      },
+      "power": 2.8,
+      "radius": 4.0,
+      "x": 68.0,
+      "y": 334.0
+    },
+    {
+      "color": "#ff8c4b",
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      },
+      "power": 3.4,
+      "radius": 4.16,
+      "x": 1008,
+      "y": 324.0
+    },
+    {
+      "color": "#cb8872",
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      },
+      "power": 3.5,
+      "radius": 4.0,
+      "x": 1576,
+      "y": 340.0
+    },
+    {
+      "color": "#ffb06e",
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      },
+      "power": 2.5,
+      "radius": 3.84,
+      "x": 2196.0,
+      "y": 326.0
+    },
+    {
+      "color": "#ffce87",
+      "flicker": {
+        "amount": 0.18,
+        "hz": 1.35
+      },
+      "power": 4.2,
+      "radius": 4.4,
+      "x": 2356.0,
+      "y": 312
+    }
+  ],
+  "materials": "../../../content/materials.json",
+  "pendulums": [
+    {
+      "amplitude": 34,
+      "length": 116.0,
+      "period": 4.8,
+      "x": 1284.0,
+      "y": 184
+    }
+  ],
+  "pools": [
+    {
+      "height": 32,
+      "material": 5,
+      "width": 504,
+      "x": 368,
+      "y": 368
+    },
+    {
+      "height": 32,
+      "material": 5,
+      "width": 264,
+      "x": 1160,
+      "y": 368
+    }
+  ],
+  "spawn": {
+    "x": 44.0,
+    "y": 344
+  },
+  "title": "III. Лавовая кузня",
+  "version": 1,
+  "width": 2400
+}
