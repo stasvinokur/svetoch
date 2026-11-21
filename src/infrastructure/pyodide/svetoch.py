@@ -92,6 +92,10 @@ class World:
     def lava_y(self):
         return self._snapshot()["lavaY"]
 
+    @property
+    def version(self):
+        return self._snapshot()["version"]
+
     def clear(self):
         self._push(type="clear")
         self._clear_timers()

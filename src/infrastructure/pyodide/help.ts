@@ -8,6 +8,7 @@ world.material(name, color=None, glow=None)      поменять цвет и э
 world.sky(color)                                 цвет света за зоной трассировки
 world.clear() / clear()                          убрать скриптовые объекты и таймеры
 world.lava_y                                     глубина лавы под игроком или None
+world.version                                    версия сборки, доступна и в py-lite
 Цвета: имя CSS, #rrggbb, hsv(h, s, v), kelvin(k). Оттенок HSV в градусах.`;
 
 export const SCRIPT_HELP = `${WORLD_HELP}

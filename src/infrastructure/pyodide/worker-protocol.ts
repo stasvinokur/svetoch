@@ -20,6 +20,7 @@ export type CellOutcome =
 
 export type WorkerReply =
   | { type: "progress"; loaded: number; total: number }
+  | { type: "initializing" }
   | { type: "ready" }
   | { type: "failed"; text: string }
   | { type: "output" | "error"; runId: number; timerId?: number; text: string }
@@ -52,7 +53,7 @@ function metric(value: unknown): boolean {
 }
 
 function snapshot(value: unknown): value is ScriptSnapshot {
-  if (!isRecord(value) || !point(value.player) || !point(value.cam)
+  if (!isRecord(value) || typeof value.version !== "string" || !point(value.player) || !point(value.cam)
       || !(value.cursor === null || point(value.cursor)) || !metric(value.lavaY)
       || !number(value.speed) || value.speed < 0.25 || value.speed > 2 || !isRecord(value.gi)) return false;
   const gi = value.gi;
@@ -103,6 +104,7 @@ export function readOutcome(value: unknown): CellOutcome | undefined {
 export function validateWorkerReply(value: unknown, state: WorkerReplyState): WorkerReply | undefined {
   if (!isRecord(value)) return;
   if (state.status === "loading") {
+    if (value.type === "initializing") return { type: "initializing" };
     if (value.type === "ready") return { type: "ready" };
     if (value.type === "failed" && typeof value.text === "string") {
       return { type: "failed", text: limitText(value.text) };

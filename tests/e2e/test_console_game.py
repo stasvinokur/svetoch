@@ -1,4 +1,5 @@
 from io import BytesIO
+import json
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -212,3 +213,23 @@ def test_python_can_select_a_preset_and_open_xray(demo_url, gi_page):
     expect(panel.get_by_role("button", name="Каскад", exact=True)).to_have_attribute("aria-pressed", "true")
     expect(panel.get_by_text("Пресет low · RGBA8", exact=False)).to_be_visible(timeout=30_000)
     assert errors == []
+
+
+@pytest.mark.parametrize("lite", [False, True])
+def test_world_version_matches_the_running_build(demo_url, gi_page, lite):
+    page, _ = gi_page
+    if lite:
+        page.route(f"{demo_url.rstrip('/')}/py/**", lambda route: route.abort())
+    start_zone(page, demo_url)
+    page.keyboard.press("Backquote")
+    if lite:
+        expect(page.get_by_role("button", name="Повторить")).to_be_visible(timeout=25_000)
+    else:
+        python_ready(page)
+    expected = page.evaluate("window.__SVETOCH_BUILD__?.version")
+    if expected is None:
+        package = Path(__file__).resolve().parents[2] / "package.json"
+        expected = json.loads(package.read_text(encoding="utf-8"))["version"]
+    run_cell(page, "world.version")
+    result = json.dumps(expected) if lite else repr(expected)
+    expect(page.get_by_role("log").get_by_text(result, exact=True)).to_be_visible()

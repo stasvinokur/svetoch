@@ -10,10 +10,12 @@ test("CPython stages timers and clears them only when their command batch is acc
   python.FS.writeFile("svetoch.py", svetoch);
   const run = python.runPython(`from svetoch import create_console
 create_console("all", "world", ${MAX_SCRIPT_COMMANDS}, ${MAX_SCRIPT_TIMERS}, ${MIN_SCRIPT_TIMER_SECONDS})`);
-  const state = JSON.stringify(EMPTY_SCRIPT_SNAPSHOT);
+  const state = JSON.stringify({ ...EMPTY_SCRIPT_SNAPSHOT, version: "0.6.0" });
   const exec = (source: string) => JSON.parse(run("cell", source, 1, state));
   const commit = (accepted: boolean) => validateTimers(JSON.parse(run("commit", accepted, 0, "")));
   try {
+    expect(exec("world.version").result).toBe("'0.6.0'");
+    expect(exec('world.version = "0.7.0"').error).toContain("AttributeError");
     expect(exec("every(0.099, lambda: None)").error).toContain("от 0.1");
     expect(commit(false)).toEqual([]);
     expect(exec("after(0.1, 5)").error).toContain("функцией");

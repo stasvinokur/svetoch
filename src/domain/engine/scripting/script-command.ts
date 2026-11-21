@@ -63,18 +63,21 @@ export function validateScriptBatch(
   const commands: ScriptCommand[] = [];
   let entities = batch.length;
   let editPixels = 0;
+  const pixels = (value: unknown, name: string) => finite(finite(value, name) * pixelsPerUnit, name);
   const position = (value: unknown, axis: "x" | "y") =>
-    clampScriptPosition(finite(value, axis) * pixelsPerUnit, axis === "x" ? width : height);
+    clampScriptPosition(pixels(value, axis), axis === "x" ? width : height);
   const optionalPosition = (value: unknown, axis: "x" | "y") =>
     value === null ? null : position(value, axis);
   function size(value: unknown, name: string): number {
-    const result = finite(value, name) * pixelsPerUnit;
+    const result = pixels(value, name);
     if (!(result > 0)) throw new Error(`Требуется ${name} > 0`);
     return result;
   }
-  function edit(area: number): void {
+  function edit(width: number, height: number): void {
+    if (!(width > 0 && height > 0)) throw new Error("У правки должен быть ненулевой размер в пикселях");
+    const area = width * height;
     editPixels += area;
-    if (editPixels > MAX_SCRIPT_EDIT_PIXELS) {
+    if (!Number.isFinite(area) || !Number.isFinite(editPixels) || editPixels > MAX_SCRIPT_EDIT_PIXELS) {
       throw new Error(`dig и fill могут изменить до ${MAX_SCRIPT_EDIT_PIXELS} пикселей за пачку`);
     }
   }
@@ -119,15 +122,14 @@ export function validateScriptBatch(
       }
       case "dig": {
         const x = position(v.x, "x"), y = position(v.y, "y"), radius = size(v.radius, "r");
-        edit((Math.ceil(x + radius) - Math.floor(x - radius))
-          * (Math.ceil(y + radius) - Math.floor(y - radius)));
+        edit(Math.ceil(x + radius) - Math.floor(x - radius), Math.ceil(y + radius) - Math.floor(y - radius));
         commands.push({ type: "dig", x, y, radius });
         break;
       }
       case "fill": {
         const x = position(v.x, "x"), y = position(v.y, "y");
         const w = size(v.width, "w"), h = size(v.height, "h");
-        edit((Math.ceil(x + w) - Math.floor(x)) * (Math.ceil(y + h) - Math.floor(y)));
+        edit(Math.ceil(x + w) - Math.floor(x), Math.ceil(y + h) - Math.floor(y));
         commands.push({ type: "fill", x, y, width: w, height: h, material: material(v.material) });
         break;
       }

@@ -75,7 +75,7 @@ export class PythonConsole {
     prompt.append(prefix, this.input);
 
     this.stop.addEventListener("click", () => {
-      this.runtime.interrupt();
+      this.interrupt();
       this.input.focus();
     });
     this.retry.addEventListener("click", () => {
@@ -100,6 +100,7 @@ export class PythonConsole {
     }
     this.root.append(toolbar, loading, this.log, examples, prompt);
     stage.append(this.root);
+    commands.watchPending(this.updateStop);
     runtime.watch(this.updateState);
   }
 
@@ -114,16 +115,20 @@ export class PythonConsole {
   }
 
   interrupt(): boolean {
-    if (!this.running && this.timers === 0) return false;
-    this.runtime.interrupt();
+    if (this.stop.disabled) return false;
+    this.commands.interrupt();
     return true;
   }
+
+  private readonly updateStop = (): void => {
+    this.stop.disabled = !this.running && this.timers === 0 && !this.commands.hasPending;
+  };
 
   private readonly updateState = (state: ScriptRuntimeState): void => {
     const loading = state.status === "loading";
     this.running = state.status === "running";
     this.timers = state.timers ?? 0;
-    this.stop.disabled = !this.running && this.timers === 0;
+    this.updateStop();
     for (let i = 0; i < this.examples.length; i++) {
       this.examples[i].disabled = this.running || (EXAMPLES[i].python && state.status !== "ready");
     }

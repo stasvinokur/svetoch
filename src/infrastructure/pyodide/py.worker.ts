@@ -24,16 +24,19 @@ function failure(error: unknown): void {
   send({ type: "failed", text: error instanceof Error ? error.message : String(error) });
 }
 
-function trackDownloads(wasm: string, stdlib: string): void {
-  // Fallback sizes for the pinned distribution when Content-Length is absent.
-  const files = new Map([
-    [wasm, { loaded: 0, total: 9_597_892 }],
-    [stdlib, { loaded: 0, total: 2_545_550 }],
-  ]);
+function trackDownloads(sizes: ReadonlyMap<string, number>): void {
+  const files = new Map(Array.from(sizes, ([url, total]) => [url, { loaded: 0, total, finished: false }]));
+  let remaining = files.size;
   let lastUpdate = 0;
+  let scheduled: ReturnType<typeof setTimeout> | undefined;
   const progress = (force = false) => {
     const now = performance.now();
-    if (!force && now - lastUpdate < 50) return;
+    if (!force && now - lastUpdate < 50) {
+      scheduled ??= setTimeout(() => progress(true), 50 - (now - lastUpdate));
+      return;
+    }
+    clearTimeout(scheduled);
+    scheduled = undefined;
     lastUpdate = now;
     let loaded = 0;
     let total = 0;
@@ -56,13 +59,19 @@ function trackDownloads(wasm: string, stdlib: string): void {
       if (length > 0 && !response.headers.has("Content-Encoding")) file.total = length;
       const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
-          file.loaded += chunk.byteLength;
-          progress();
+          if (!file.finished) {
+            file.loaded += chunk.byteLength;
+            progress();
+          }
           controller.enqueue(chunk);
         },
         flush() {
-          file.total = file.loaded;
-          progress(true);
+          if (!file.finished) {
+            file.finished = true;
+            file.total = file.loaded;
+            progress(true);
+            if (--remaining === 0) send({ type: "initializing" });
+          }
         },
       }));
       return new Response(body, { headers: response.headers, status: response.status });
@@ -72,6 +81,17 @@ function trackDownloads(wasm: string, stdlib: string): void {
       throw error;
     }
   };
+}
+
+async function importTrackedModule<T>(url: string): Promise<T> {
+  // Module imports bypass fetch(), so read the same-origin asset through the progress stream first.
+  const bytes = await (await fetch(url)).blob();
+  const moduleUrl = URL.createObjectURL(bytes.slice(0, bytes.size, "text/javascript"));
+  try {
+    return await import(/* @vite-ignore */ moduleUrl) as T;
+  } finally {
+    URL.revokeObjectURL(moduleUrl);
+  }
 }
 
 const instantiateWasm: typeof WebAssembly.instantiateStreaming = async (source, imports) => {
@@ -140,18 +160,19 @@ async function load(request: Extract<WorkerRequest, { type: "load" }>): Promise<
   const relative = (path: string) => new URL(path, indexURL).href;
   const wasm = relative("pyodide.asm.wasm");
   const stdLibURL = relative("python_stdlib.data");
-  trackDownloads(wasm, stdLibURL);
+  const loader = relative("pyodide.js");
+  const assembly = relative("pyodide.asm.js");
+  const lock = relative("pyodide-lock.json");
+  // Fallback sizes for the pinned distribution when Content-Length is absent.
+  trackDownloads(new Map([
+    [loader, 17_758], [assembly, 1_250_259], [lock, 119_077], [wasm, 9_597_892], [stdLibURL, 2_545_550],
+  ]));
   WebAssembly.instantiateStreaming = instantiateWasm;
   try {
-    const loader = relative("pyodide.js");
-    const assembly = relative("pyodide.asm.js");
     const [{ loadPyodide }, { default: createPyodideModule }, lockFileContents] = await Promise.all([
-      import(/* @vite-ignore */ loader) as Promise<{ loadPyodide: typeof loadPyodideType }>,
-      import(/* @vite-ignore */ assembly),
-      nativeFetch(relative("pyodide-lock.json")).then((response) => {
-        if (!response.ok) throw new Error(`Файл Pyodide lock: HTTP ${response.status}`);
-        return response.json();
-      }),
+      importTrackedModule<{ loadPyodide: typeof loadPyodideType }>(loader),
+      importTrackedModule<{ default: NonNullable<Parameters<typeof loadPyodideType>[0]>["createPyodideModule"] }>(assembly),
+      fetch(lock).then((response) => response.json()),
     ]);
     const pyodide = await loadPyodide({ indexURL, createPyodideModule, stdLibURL, lockFileContents,
       packageBaseUrl: indexURL });

@@ -12,7 +12,7 @@ const progress = { type: "progress", loaded: 12, total: 20 };
 const done = { type: "done", runId: 2, outcome: { type: "complete", commands: [{ type: "clear" }], result: "1" } };
 
 test("accepts and sanitizes loading replies only during loading", () => {
-  for (const message of [progress, { type: "ready" }, { type: "failed", text: "HTTP 404" }]) {
+  for (const message of [progress, { type: "initializing" }, { type: "ready" }, { type: "failed", text: "HTTP 404" }]) {
     expect(validateWorkerReply({ ...message, extra: "ignored" }, loading)).toEqual(message);
     expect(validateWorkerReply(message, idle)).toBeUndefined();
     expect(validateWorkerReply({ ...message, runId: 2 }, running)).toBeUndefined();
@@ -96,6 +96,7 @@ test("rejects malformed snapshots and correlators sent to the worker", () => {
   for (const message of [
     { ...tick, runId: 1.2 }, { ...tick, timerId: "2" }, { ...tick, firstId: Infinity },
     { ...tick, snapshot: null },
+    { ...tick, snapshot: { ...tick.snapshot, version: 6 } },
     { ...tick, snapshot: { ...tick.snapshot, cursor: { x: 2, y: NaN } } },
     { ...tick, snapshot: { ...tick.snapshot, gi: { ...tick.snapshot.gi, preset: "constructor" } } },
     { ...cell, source: [] },

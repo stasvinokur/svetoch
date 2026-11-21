@@ -6,7 +6,7 @@ import { ZoneScene } from "@app/game/zone-scene";
 import type { InputSource } from "@app/ports/input-source";
 import type { ScriptEvent, ScriptRuntime, ScriptRuntimeState } from "@app/ports/script-runtime";
 import { hsv, kelvin } from "@domain/engine/lighting/color";
-import { validateScriptBatch } from "@domain/engine/scripting/script-command";
+import { validateScriptBatch, type ScriptCommand } from "@domain/engine/scripting/script-command";
 import { MAX_SCRIPT_COMMANDS, MAX_SCRIPT_LIGHTS } from "@domain/engine/scripting/script-limits";
 import { FIXED_STEP_SECONDS as dt } from "@domain/engine/sim/fixed-step";
 import { BLOCK_SIZE } from "@domain/game/zone";
@@ -105,7 +105,7 @@ test("world.light() is comparable to a fresh flare and supplies a visible disk",
   expect([...frame.emitterVisibleDisk.slice(0, 2)]).toEqual([0, 1]);
 });
 
-test("applies accepted cells in FIFO order at the start of the next simulation step", () => {
+test("a valid clear replaces older queued batches and runs with the rest of its cell", () => {
   const { zone, commands, frame, render } = setup(new MemoryScriptRuntime({
     first: [light, flare], second: [clear, { ...light, x: null, y: null }, flare], invalid: [clear, { ...light, x: NaN }],
   }));
@@ -207,6 +207,58 @@ const preset = { type: "preset", value: "high" };
 const bounce = { type: "bounce", value: false };
 const view = { type: "view", value: "cascade" };
 const validateWorld = (batch: unknown) => validateScriptBatch(batch, 240, 120, BLOCK_SIZE, 0, materials);
+
+test.each([
+  [{ ...dig, x: Number.MAX_VALUE }, "конечным числом"],
+  [{ ...dig, radius: Number.MAX_VALUE }, "конечным числом"],
+  [{ ...fill, width: Number.MAX_VALUE }, "конечным числом"],
+  [{ ...light, radius: Number.MAX_VALUE }, "конечным числом"],
+  [{ ...fill, width: 1e200, height: 1e200 }, "16384"],
+  [{ ...fill, height: Number.MIN_VALUE }, "ненулевой размер"],
+  [{ ...dig, radius: Number.MIN_VALUE }, "ненулевой размер"],
+])("rejects invalid geometry after conversion and rounding", (command, error) => {
+  expect(() => validateWorld([command])).toThrow(error);
+});
+
+test("only a valid clear discards older terrain edits, even when the queue is full", () => {
+  const runtime = new MemoryScriptRuntime({ edit: [fill], invalid: [clear, light, { ...fill, height: Number.MIN_VALUE }],
+    replace: [clear, dig] });
+  const applied: ScriptCommand[] = [];
+  const commands = new ApplyScriptCommands(runtime, 240, 120, BLOCK_SIZE, (command) => applied.push(command), materials);
+  const events: string[] = [];
+  const run = (source: string) => commands.run(source, ({ type }) => events.push(type));
+  run("edit");
+  run("invalid");
+  commands.beginStep();
+  expect(applied).toEqual(validateWorld([fill]).commands);
+  applied.length = 0;
+  events.length = 0;
+
+  for (let i = 0; i < 5; i++) run("edit");
+  expect(events).toEqual(["complete", "complete", "complete", "complete", "error"]);
+  run("replace");
+  commands.beginStep();
+  expect(applied).toEqual(validateWorld([clear, dig]).commands);
+});
+
+test("Stop drops pending work and retains the budget of lights already in the world", () => {
+  const runtime = new MemoryScriptRuntime({ full: Array(MAX_SCRIPT_LIGHTS).fill(light), replace: [clear, light],
+    another: [light] });
+  const { zone, commands, frame, render } = setup(runtime);
+  const events: string[] = [];
+  const run = (source: string) => commands.run(source, ({ type }) => events.push(type));
+  run("full");
+  zone.simulate(dt);
+  run("replace");
+  expect(commands.hasPending).toBe(true);
+  commands.interrupt();
+  expect(commands.hasPending).toBe(false);
+  run("another");
+  zone.simulate(dt);
+  render();
+  expect(frame.emitterCount).toBe(MAX_SCRIPT_LIGHTS);
+  expect(events).toEqual(["complete", "complete", "error"]);
+});
 
 test("validates each world and control command in scene units", () => {
   expect(validateWorld([spawn, dig, fill, update, sky, speed, teleport, preset, bounce, view]).commands).toMatchObject([

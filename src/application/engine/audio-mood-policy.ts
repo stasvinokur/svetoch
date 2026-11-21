@@ -35,8 +35,7 @@ export function smoothOpenness(previous: number, target: number, dt: number): nu
   return previous + (target - previous) * -Math.expm1(-dt / 0.22);
 }
 
-export function audioMoodPolicy(openness: number, zone: string, inLiquid: boolean,
-  outdoors = zone === "zone4"): AudioMood {
+export function audioMoodPolicy(openness: number, _zone: string, inLiquid: boolean, outdoors = false): AudioMood {
   const state = Number(inLiquid) + 2 * Number(outdoors);
   return MOODS[state * (STEPS + 1) + Math.round(openness * STEPS)];
 }

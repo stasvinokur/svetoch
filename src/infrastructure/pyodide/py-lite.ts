@@ -26,7 +26,7 @@ function decodeString(token: string): string {
   });
 }
 
-export function runPyLite(source: string, firstId: number): LiteCell {
+export function runPyLite(source: string, firstId: number, version: () => string = () => ""): LiteCell {
   const stream = (source.match(tokens) ?? []).filter((token) => !/^[ \t\r#]/.test(token));
   const cell: LiteCell = { commands: [], output: [] };
   let index = 0;
@@ -157,6 +157,8 @@ export function runPyLite(source: string, firstId: number): LiteCell {
       } else if (take("clear")) {
         args("world.clear", [], []);
         push({ type: "clear" });
+      } else if (take("version")) {
+        cell.result = JSON.stringify(version());
       } else {
         return unavailable();
       }

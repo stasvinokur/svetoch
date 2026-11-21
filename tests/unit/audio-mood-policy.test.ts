@@ -30,6 +30,7 @@ test("uses hue, the cave acoustics and the liquid state and has a dark default",
   const cave = audioMoodPolicy(warm, "zone1", false);
   const water = audioMoodPolicy(warm, "zone1", true);
   expect(water.cutoffHz).toBeLessThan(cave.cutoffHz / 2);
-  expect(audioMoodPolicy(warm, "zone4", false).reverbMix).toBeLessThan(cave.reverbMix);
+  expect(audioMoodPolicy(warm, "zone4", false)).toBe(cave);
+  expect(audioMoodPolicy(warm, "zone1", false, true).reverbMix).toBe(0);
   expect(audioMoodPolicy(lightOpenness(null), "zone1", false).cutoffHz).toBe(560);
 });

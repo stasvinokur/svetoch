@@ -13,6 +13,7 @@ import type { RefreshInterval } from "@app/engine/refresh-interval";
 import { isSlowOnPotato } from "@app/engine/touch-policy";
 import { XRay } from "@app/engine/xray";
 import { drawXRayLights, XRAY_LIGHT_COUNT } from "@app/engine/xray-lights";
+import { buildScriptSnapshot } from "@app/game/build-script-snapshot";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
 import { LoadZone, type LoadedZone } from "@app/game/load-zone";
 import { planRouteTour, type RouteTourSegment } from "@app/game/route-tour";
@@ -158,14 +159,22 @@ function mountPythonConsole(
   let loading = false;
   let panel: PythonConsole | undefined;
   let commands: ApplyScriptCommands | undefined;
+  // Closing returns focus to whatever opened the console (e.g. the final card), else to the game.
+  let opener: HTMLElement | null = null;
 
   const show = (next: boolean): void => {
+    if (next && !open) {
+      const active = document.activeElement;
+      opener = active instanceof HTMLElement && active !== document.body && active !== button ? active : null;
+    }
     open = next;
     onOpenChange(open);
     button.setAttribute("aria-expanded", String(open));
     panel?.show(open);
     if (!open) {
-      screen.canvas.focus({ preventScroll: true });
+      const target = opener && opener.isConnected && opener.getClientRects().length > 0 ? opener : screen.canvas;
+      opener = null;
+      target.focus({ preventScroll: true });
       return;
     }
     if (loading || panel) return;
@@ -765,42 +774,18 @@ function startRadiance({
 
   const scriptSnapshot = (): ScriptSnapshot => {
     const target = game!;
-    const x = Math.floor(target.player.x);
-    const { pixels, width, height } = target.world;
-    const lava = palette.find(({ name }) => name === "lava")?.id;
-    let lavaY = null;
-    if (lava !== undefined && x >= 0 && x < width) {
-      for (let y = Math.max(0, Math.floor(target.player.y)); y < height; y++) {
-        if (pixels[y * width + x] !== lava) continue;
-        lavaY = y / BLOCK_SIZE;
-        break;
-      }
-    }
-    const cadence = metrics.snapshot(clock.now(), renderer.timerReliability === "reliable");
-    const passes = renderer.readPassTimings().passesMs;
-    let rc = 0;
-    let count = 0;
-    for (const [name, ms] of Object.entries(passes)) {
-      if (/^P[3-8] /.test(name) && ms !== null) {
-        rc += ms;
-        count++;
-      }
-    }
-    return {
-      player: { x: target.player.x / BLOCK_SIZE, y: target.player.y / BLOCK_SIZE },
-      cursor: cursorX < 0 ? null : {
-        x: (frame.cameraX + cursorX * VIEW_WIDTH) / BLOCK_SIZE,
-        y: (frame.cameraY + cursorY * VIEW_HEIGHT) / BLOCK_SIZE,
-      },
-      cam: { x: frame.cameraX / BLOCK_SIZE, y: frame.cameraY / BLOCK_SIZE },
-      lavaY,
+    return buildScriptSnapshot({
+      version: buildVersion,
+      world: target.world, lava: target.zone.lava, player: target.player,
+      cameraX: frame.cameraX, cameraY: frame.cameraY, cursorX, cursorY,
       speed: fixedStep.timeScale,
+      frameP50: metrics.snapshot(clock.now(), renderer.timerReliability === "reliable").frameP50,
+      passesMs: renderer.readPassTimings().passesMs,
       gi: {
-        preset: renderer.lightingPreset, format: renderer.format, rc_ms: count === 6 ? rc : null,
-        fps: cadence.frameP50 && cadence.frameP50 > 0 ? 1000 / cadence.frameP50 : null,
+        preset: renderer.lightingPreset, format: renderer.format,
         emitters: frame.emitterCount, bounce: xrayState.bounce, view: xray.isOpen ? xrayState.view : "final",
       },
-    };
+    });
   };
 
   const resetScript = (): void => {

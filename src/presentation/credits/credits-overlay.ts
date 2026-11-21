@@ -33,10 +33,17 @@ function heading(parent: HTMLElement, text: string): void {
   parent.append(h);
 }
 
-function link({ label, url }: CreditLink): HTMLAnchorElement {
+function parseUrl(url: string): URL | null {
+  try { return new URL(url); }
+  catch { return null; }
+}
+
+export function creditLink({ label, url }: CreditLink): HTMLAnchorElement | Text {
+  const target = parseUrl(url);
+  if (target?.protocol !== "https:" && target?.protocol !== "http:") return document.createTextNode(label);
   const a = document.createElement("a");
   a.textContent = label;
-  a.href = url;
+  a.href = target.href;
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   return a;
@@ -47,7 +54,7 @@ function links(parent: HTMLElement, title: string, entries: readonly CreditLink[
   const list = document.createElement("ul");
   for (const entry of entries) {
     const row = document.createElement("li");
-    row.append(link(entry));
+    row.append(creditLink(entry));
     list.append(row);
   }
   parent.append(list);
@@ -98,7 +105,7 @@ export class CreditsOverlay {
       heading(text, "Спасибо тестерам");
       paragraph(text, content.testers.join(", "));
     }
-    if (content.sourceUrl) text.append(link({ label: "Исходники", url: content.sourceUrl }));
+    if (content.sourceUrl) text.append(creditLink({ label: "Исходники", url: content.sourceUrl }));
     this.viewport.append(text);
     this.roll.append(this.skip, this.viewport);
 

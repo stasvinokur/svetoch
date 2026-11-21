@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { EMPTY_SCRIPT_SNAPSHOT } from "@app/dto/script-snapshot";
 import type { ScriptEvent, ScriptRuntimeState } from "@app/ports/script-runtime";
 import { FallbackScriptRuntime, type PythonLoader, type PythonSession, type PythonSessionEvents } from "@infra/pyodide/fallback-script-runtime";
 
@@ -20,10 +21,11 @@ class FakePython implements PythonSession {
   }
 }
 
-function observe(loader: PythonLoader, timeout = 8000) {
+function observe(loader: PythonLoader, timeout?: number) {
   const events: ScriptEvent[] = [];
   const states: ScriptRuntimeState[] = [];
-  const runtime = new FallbackScriptRuntime(loader, timeout);
+  const timeouts = timeout === undefined ? undefined : { downloadIdleMs: timeout, initializeMs: 20_000 };
+  const runtime = new FallbackScriptRuntime(loader, () => ({ ...EMPTY_SCRIPT_SNAPSHOT, version: "0.6.0" }), timeouts);
   runtime.watch((state) => states.push(state));
   return {
     runtime, states, events,
@@ -45,6 +47,8 @@ test("uses py-lite during own loading, then runs full Python", async () => {
   expect(observed.state()).toMatchObject({ status: "loading", source: "own", loaded: 23, total: 42 });
   observed.run("world.light(color='red')");
   expect(observed.events.at(-1)).toMatchObject({ type: "complete", result: "1" });
+  observed.run("world.version");
+  expect(observed.events.at(-1)).toMatchObject({ type: "complete", result: '"0.6.0"' });
 
   await vi.waitFor(() => expect(observed.state()).toMatchObject({ status: "ready", source: "own" }));
   observed.run("1+1");
@@ -53,6 +57,76 @@ test("uses py-lite during own loading, then runs full Python", async () => {
     { type: "output", text: "1+1" }, { type: "complete", result: "2", commands: [] },
   ]);
   expect(attempts).toBe(1);
+});
+
+test("a slow transfer with new bytes survives beyond the idle timeout", async () => {
+  vi.useFakeTimers();
+  try {
+    const observed = observe(async (progress, _signal, events) => {
+      for (let i = 1; i <= 3; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 9_000));
+        progress(i * 4, 12);
+      }
+      events.initializing();
+      await new Promise((resolve) => setTimeout(resolve, 12_000));
+      return new FakePython();
+    });
+    observed.runtime.load();
+    await vi.advanceTimersByTimeAsync(27_000);
+    expect(observed.state()).toMatchObject({ status: "loading", loaded: 12 });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(observed.state()?.status).toBe("ready");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("unchanged byte counts do not extend the download deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    let aborted = false;
+    let report!: Parameters<PythonLoader>[0];
+    const observed = observe((progress, signal) => {
+      report = progress;
+      signal.addEventListener("abort", () => { aborted = true; });
+      return new Promise(() => {});
+    });
+    observed.runtime.load();
+    await vi.advanceTimersByTimeAsync(8_000);
+    report(1, 2);
+    await vi.advanceTimersByTimeAsync(9_999);
+    report(1, 3);
+    expect(observed.state()?.status).toBe("loading");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(observed.state()).toMatchObject({ status: "failed", source: "py-lite", error: expect.stringContaining("новых данных") });
+    expect(aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("initialization has its own deadline after the final byte", async () => {
+  vi.useFakeTimers();
+  try {
+    let signal!: AbortSignal;
+    let events!: PythonSessionEvents;
+    const observed = observe((progress, abortSignal, channel) => {
+      signal = abortSignal;
+      events = channel;
+      progress(42, 42);
+      channel.initializing();
+      return new Promise(() => {});
+    });
+    observed.runtime.load();
+    await vi.advanceTimersByTimeAsync(19_999);
+    events.initializing();
+    expect(observed.state()?.status).toBe("loading");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(observed.state()).toMatchObject({ status: "failed", source: "py-lite", error: expect.stringContaining("инициализации") });
+    expect(signal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("falls back on network error and timeout, then retries own on request", async () => {

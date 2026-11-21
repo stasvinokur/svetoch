@@ -1,5 +1,5 @@
 import type { ScriptSnapshot } from "@app/dto/script-snapshot";
-import type { ScriptEvent, ScriptRuntime } from "@app/ports/script-runtime";
+import type { ScriptEvent } from "@app/ports/script-runtime";
 import { MAX_SCRIPT_TIMERS } from "@domain/engine/scripting/script-limits";
 import { FallbackScriptRuntime, type PythonLoader } from "./fallback-script-runtime";
 import { validateWorkerReply, type WorkerReply, type WorkerRequest } from "./worker-protocol";
@@ -21,6 +21,7 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
   let nextRunId = 1;
   let loading = true;
   let closed = false;
+  let pumpQueued = false;
 
   function close(error = new Error("Воркер остановлен")): void {
     if (closed) return;
@@ -43,12 +44,20 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
   }
 
   function pump(): void {
+    pumpQueued = false;
     if (pending || closed) return;
     const next = due.shift();
     if (!next) return;
     const { runId, timerId } = next;
     pending = { runId, timerId, emit: events.emit };
     send({ type: "timer-run", runId, timerId, firstId: events.allocateIds(), snapshot: events.snapshot() });
+  }
+
+  function onSimulationStep(): void {
+    if (closed || pending || pumpQueued || due.length === 0) return;
+    pumpQueued = true;
+    // Capture and send the snapshot outside the fixed step.
+    queueMicrotask(pump);
   }
 
   worker.onmessage = (event: MessageEvent<unknown>) => {
@@ -59,6 +68,7 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
     if (!reply) return;
     switch (reply.type) {
       case "progress": progress(reply.loaded, reply.total); break;
+      case "initializing": events.initializing(); break;
       case "ready":
         loading = false;
         resolve({
@@ -85,6 +95,7 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
               }
             });
           },
+          onSimulationStep,
           close,
         });
         break;
@@ -93,7 +104,6 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
         if (reply.runId > lastDue && due.length < MAX_SCRIPT_TIMERS) {
           lastDue = reply.runId;
           due.push(reply);
-          pump();
         }
         break;
       case "done": {
@@ -115,7 +125,6 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
         }
         events.timers(reply.timers.length);
         active?.done?.();
-        pump();
         break;
       default: active?.emit({ type: reply.type, text: reply.text });
     }
@@ -130,6 +139,6 @@ const loadWorker: PythonLoader = (progress, signal, events) => new Promise((reso
   send({ type: "load", indexURL });
 });
 
-export function createScriptRuntime(snapshot: () => ScriptSnapshot): ScriptRuntime {
-  return new FallbackScriptRuntime(loadWorker, undefined, snapshot);
+export function createScriptRuntime(snapshot: () => ScriptSnapshot): FallbackScriptRuntime {
+  return new FallbackScriptRuntime(loadWorker, snapshot);
 }

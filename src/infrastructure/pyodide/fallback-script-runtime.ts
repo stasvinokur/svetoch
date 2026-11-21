@@ -6,10 +6,12 @@ import { MAX_SOURCE_LENGTH } from "./worker-protocol";
 
 export interface PythonSession {
   run(source: string, firstId: number, emit: (event: ScriptEvent) => void): Promise<void>;
+  onSimulationStep?(): void;
   close(): void;
 }
 
 export interface PythonSessionEvents {
+  initializing(): void;
   snapshot(): ScriptSnapshot;
   allocateIds(): number;
   emit(event: ScriptEvent): void;
@@ -20,6 +22,8 @@ export interface PythonSessionEvents {
 export type PythonLoader = (
   progress: (loaded: number, total: number) => void, signal: AbortSignal, events: PythonSessionEvents,
 ) => Promise<PythonSession>;
+
+const LOAD_TIMEOUTS = { downloadIdleMs: 10_000, initializeMs: 20_000 };
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -33,9 +37,12 @@ export class FallbackScriptRuntime implements ScriptRuntime {
   private nextId = 1;
   private emitTimer?: (event: ScriptEvent) => void;
 
-  constructor(private readonly loader: PythonLoader, private readonly timeoutMs = 8_000,
+  constructor(private readonly loader: PythonLoader,
     private readonly snapshot: () => ScriptSnapshot = () => EMPTY_SCRIPT_SNAPSHOT,
+    private readonly timeouts = LOAD_TIMEOUTS,
   ) {}
+
+  onSimulationStep(): void { this.session?.onSimulationStep?.(); }
 
   private allocateIds(): number {
     const firstId = this.nextId;
@@ -62,14 +69,26 @@ export class FallbackScriptRuntime implements ScriptRuntime {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("истекло время загрузки")), this.timeoutMs);
-      });
+      let rejectDeadline!: (error: Error) => void;
+      const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
+      const armDeadline = (ms: number, phase: string): void => {
+        clearTimeout(timer);
+        timer = setTimeout(() => rejectDeadline(new Error(`истекло время ${phase}`)), ms);
+      };
+      const watchDownload = () => armDeadline(this.timeouts.downloadIdleMs, "ожидания новых данных");
+      let initializing = false;
+      watchDownload();
       let loadedSession: PythonSession | undefined;
       const incoming = this.loader((loaded, total) => {
-        if (controller.signal.aborted || this.state.status !== "loading") return;
+        if (controller.signal.aborted || this.state.status !== "loading" || loaded < this.state.loaded) return;
+        if (!initializing && loaded > this.state.loaded) watchDownload();
         this.set({ ...this.state, loaded, total });
       }, controller.signal, {
+        initializing: () => {
+          if (controller.signal.aborted || this.state.status !== "loading" || initializing) return;
+          initializing = true;
+          armDeadline(this.timeouts.initializeMs, "инициализации Python");
+        },
         snapshot: this.snapshot,
         allocateIds: () => this.allocateIds(),
         emit: (event) => { if (loadedSession && this.session === loadedSession) this.emitTimer?.(event); },
@@ -111,7 +130,7 @@ export class FallbackScriptRuntime implements ScriptRuntime {
     const session = this.session;
     if (!session) {
       try {
-        const { commands, output, result } = runPyLite(source, firstId);
+        const { commands, output, result } = runPyLite(source, firstId, () => this.snapshot().version);
         for (const text of output) emit({ type: "output", text });
         emit({ type: "complete", commands, result });
       } catch (error) {

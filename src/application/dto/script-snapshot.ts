@@ -3,6 +3,7 @@ import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 export interface ScriptPoint { readonly x: number; readonly y: number }
 
 export interface ScriptSnapshot {
+  readonly version: string;
   readonly player: ScriptPoint;
   readonly cursor: ScriptPoint | null;
   readonly cam: ScriptPoint;
@@ -20,6 +21,6 @@ export interface ScriptSnapshot {
 }
 
 export const EMPTY_SCRIPT_SNAPSHOT: ScriptSnapshot = {
-  player: { x: 0, y: 0 }, cursor: null, cam: { x: 0, y: 0 }, lavaY: null, speed: 1,
+  version: "", player: { x: 0, y: 0 }, cursor: null, cam: { x: 0, y: 0 }, lavaY: null, speed: 1,
   gi: { preset: "medium", format: null, rc_ms: null, fps: null, emitters: 0, bounce: true, view: "final" },
 };
