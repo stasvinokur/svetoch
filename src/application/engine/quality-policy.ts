@@ -1,4 +1,5 @@
 import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
+import { frameWork, GPU_BUDGET_MS, predictedFrame, type CalibrationSample } from "./quality-calibration";
 
 export const QUALITY_STEPS = ["high", "medium", "low", "low", "potato"] as const;
 export type QualityStep = 0 | 1 | 2 | 3 | 4;
@@ -20,6 +21,12 @@ export interface QualityMetrics {
   readonly rafP95: number | null;
   readonly rafP99: number | null;
   readonly refreshMs: number;
+}
+
+export interface QualityPrediction {
+  readonly pixels: number;
+  readonly nextPixels: number;
+  readonly syncSample: CalibrationSample | null;
 }
 
 interface Promotion {
@@ -45,7 +52,21 @@ export function initialQuality(step: QualityStep, now: number): QualityState {
   };
 }
 
-export function qualityPolicy(state: QualityState, m: QualityMetrics, now: number): QualityState {
+function promotionCost(step: QualityStep, next: QualityStep, gpuMs: number | null, input: QualityPrediction): number {
+  const { pixels, nextPixels, syncSample } = input;
+  const currentPreset = QUALITY_STEPS[step];
+  const nextPreset = QUALITY_STEPS[next];
+  if (gpuMs !== null) {
+    const ratio = step === 3 ? nextPixels / pixels : frameWork(nextPreset, nextPixels) / frameWork(currentPreset, pixels);
+    return gpuMs * ratio;
+  }
+  if (!syncSample || !(syncSample.frameMs > 0)) return Infinity;
+  // Halving DPR changes only the backbuffer. Budget the full area ratio on the way up.
+  return step === 3 ? predictedFrame(syncSample, currentPreset, pixels) * nextPixels / pixels
+    : predictedFrame(syncSample, nextPreset, nextPixels);
+}
+
+export function qualityPolicy(state: QualityState, m: QualityMetrics, now: number, prediction: QualityPrediction): QualityState {
   const { step, changedAt, loweredAt } = state;
   const throttled = m.rafP05 !== null && m.rafP99 !== null && m.cpuP95 !== null
     && m.rafP05 >= 32.8 && m.rafP99 <= 33.8 && m.cpuP95 < 8;
@@ -62,7 +83,8 @@ export function qualityPolicy(state: QualityState, m: QualityMetrics, now: numbe
   const failed = state.failed[nextHigher];
   // A failed trial can be retried after a meaningful improvement on the lower step.
   const retry = !failed || (failed.gpu === usingGpu ? score < failed.score * 0.8 : usingGpu);
-  const under = !throttled && step > 0 && retry && (gpuMs === null ? fallback : gpuMs < 6);
+  const under = !throttled && step > 0 && retry && (gpuMs === null ? fallback : gpuMs < 6)
+    && promotionCost(step, nextHigher, gpuMs, prediction) <= GPU_BUDGET_MS;
   const sameSource = state.usingGpu === usingGpu;
   const overSince = over ? (sameSource ? state.overSince ?? now : now) : null;
   const underSince = under ? (sameSource ? state.underSince ?? now : now) : null;

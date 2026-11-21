@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import {
-  initialQuality, qualityPolicy, type QualityMetrics, type QualityState, type QualityStep,
+  initialQuality, qualityPolicy, type QualityMetrics, type QualityPrediction, type QualityState, type QualityStep,
 } from "@app/engine/quality-policy";
 
 const base: QualityMetrics = {
@@ -8,12 +8,16 @@ const base: QualityMetrics = {
 };
 const overload = { ...base, gpuP95: 12, frameP95: 21 };
 const headroom = { ...base, gpuP95: 4 };
+const pixels = 1920 * 1080;
+const prediction: QualityPrediction = {
+  pixels, nextPixels: pixels, syncSample: { preset: "low", rcMs: 2.8, frameMs: 4.65, pixels },
+};
 
-function replay(initial: QualityState, recorded: readonly (readonly [number, QualityMetrics])[]) {
+function replay(initial: QualityState, recorded: readonly (readonly [number, QualityMetrics])[], cost = prediction) {
   let state = initial;
   const changes: [number, QualityStep][] = [];
   for (const [time, metrics] of recorded) {
-    const next = qualityPolicy(state, metrics, time);
+    const next = qualityPolicy(state, metrics, time, cost);
     if (next.step !== state.step) changes.push([time, next.step]);
     state = next;
   }
@@ -33,6 +37,32 @@ test("raises one step after five continuous seconds of GPU headroom", () => {
     [1000, headroom], [4000, headroom], [5999, headroom], [6000, headroom], [7000, base],
   ]);
   expect(changes).toEqual([[6000, 1]]);
+});
+
+test("UHD 730 stays on Low throughout the 60-second replay with reliable 5.2 ms GPU p95", () => {
+  const uhd = { ...headroom, gpuP95: 5.2, refreshMs: 1000 / 144, frameP95: 6.97, rafP05: 6.92, rafP95: 6.97, rafP99: 13.9 };
+  const recorded = Array.from({ length: 241 }, (_, i) => [i * 250, uhd] as const);
+  expect(replay(initialQuality(2, 0), recorded).changes).toEqual([]);
+});
+
+test("a strong GPU on Low still promotes with 1.2 ms p95", () => {
+  const fast = { ...headroom, gpuP95: 1.2 };
+  const recorded = Array.from({ length: 22 }, (_, i) => [i * 250, fast] as const);
+  expect(replay(initialQuality(2, 0), recorded).changes).toEqual([[5000, 1]]);
+});
+
+test("an over-budget forecast restarts the promotion timer even while GPU p95 is below 6 ms", () => {
+  const { changes } = replay(initialQuality(2, 0), [
+    [0, headroom], [4500, { ...headroom, gpuP95: 5.2 }],
+    [5000, headroom], [9999, headroom], [10000, headroom],
+  ]);
+  expect(changes).toEqual([[10000, 1]]);
+});
+
+test.each([[2.25, [[5000, 2]]], [2.26, []]] as const)("uses the backbuffer area ratio with %s ms on half-DPR Low", (gpuP95, changes) => {
+  const half = { ...headroom, gpuP95 };
+  const cost = { ...prediction, pixels: 960 * 540 };
+  expect(replay(initialQuality(3, 0), [[0, half], [5000, half]], cost).changes).toEqual(changes);
 });
 
 test("ignores sawtooth overload and enforces a three-second cooldown across steps", () => {
@@ -69,6 +99,15 @@ test("requires ten seconds of interval headroom and a thirty-second wait after d
   expect(replay(initialQuality(2, -3000), [
     [0, fast], [9000, fast], [9500, base], [10000, fast], [19999, fast], [20000, fast],
   ]).changes).toEqual([[20000, 1]]);
+});
+
+test("without timers, fast intervals allow promotion only when the sync forecast fits", () => {
+  const fast = { ...base, gpuP95: null };
+  const recorded = [[0, fast], [10000, fast]] as const;
+  const slowSync = { ...prediction, syncSample: { preset: "low", rcMs: null, frameMs: 5.2, pixels } } as const;
+  expect(replay(initialQuality(2, 0), recorded, prediction).changes).toEqual([[10000, 1]]);
+  expect(replay(initialQuality(2, 0), recorded, slowSync).changes).toEqual([]);
+  expect(replay(initialQuality(2, 0), recorded, { ...prediction, syncSample: null }).changes).toEqual([]);
 });
 
 test("distinguishes the Potato frame cap from actual refresh headroom", () => {

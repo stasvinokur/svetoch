@@ -1,12 +1,13 @@
 import { expect, test } from "vitest";
 import { RenderFrame } from "@app/dto/render-frame";
 import { PercentileWindow } from "@app/engine/percentile-window";
-import { DEFAULT_REFRESH_INTERVAL_MS, estimateRefreshInterval } from "@app/engine/refresh-interval";
+import { DEFAULT_REFRESH_INTERVAL, estimateRefreshInterval } from "@app/engine/refresh-interval";
 import { SandboxScene } from "@app/game/sandbox-scene";
 import { BenchmarkRun } from "@infra/browser/benchmark-run";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
 
 const JITTERED_120_HZ = [8.3, 8.42, 7.4, 9.3, 8.33, 8.17, 8.44, 8.3, 8.39, 8.28];
+const OBSERVED_120_HZ = { value: 1000 / 120, observed: true };
 
 function samples(pattern: readonly number[], count = 120): PercentileWindow {
   const intervals = new PercentileWindow(count);
@@ -22,33 +23,49 @@ function samples(pattern: readonly number[], count = 120): PercentileWindow {
 test("estimates 120 Hz despite short and long jitter outliers", () => {
   const intervals = samples(JITTERED_120_HZ);
   expect(intervals.percentile(0.1)).toBe(7.4);
-  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL_MS)).toBe(1000 / 120);
+  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual(OBSERVED_120_HZ);
 });
 
 test("estimates 60 Hz when occasional frames miss a refresh", () => {
   const intervals = samples([16.62, 16.71, 16.65, 16.68, 16.73, 16.6, 16.66, 16.69, 16.67, 33.3]);
-  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL_MS)).toBe(1000 / 60);
+  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual({ value: 1000 / 60, observed: true });
 });
 
 test("estimates 144 Hz from a cluster of direct observations", () => {
   const intervals = samples([6.92, 6.97, 6.94, 13.89, 6.95]);
-  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL_MS)).toBe(1000 / 144);
+  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual({ value: 1000 / 144, observed: true });
 });
 
 test("requires sustained evidence for a shorter period", () => {
-  expect(estimateRefreshInterval(samples([6.94], 11), 1000 / 120)).toBe(1000 / 120);
+  expect(estimateRefreshInterval(samples([6.94], 11), OBSERVED_120_HZ)).toEqual(OBSERVED_120_HZ);
   const intervals = samples([8.33], 120);
   for (let i = 0; i < 12; i++) intervals.push(6.94, 1100 + i * 6.94);
-  expect(estimateRefreshInterval(intervals, 1000 / 120)).toBe(1000 / 120);
+  expect(estimateRefreshInterval(intervals, OBSERVED_120_HZ)).toEqual(OBSERVED_120_HZ);
 });
 
 test("keeps the established refresh period during overload", () => {
   const intervals = samples([20, 25, 33.3, 40]);
-  expect(estimateRefreshInterval(intervals, 1000 / 60)).toBe(1000 / 60);
-  expect(estimateRefreshInterval(intervals, 1000 / 120)).toBe(1000 / 120);
+  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual(DEFAULT_REFRESH_INTERVAL);
+  expect(estimateRefreshInterval(intervals, OBSERVED_120_HZ)).toEqual(OBSERVED_120_HZ);
 });
 
-test.each([false, true])("reports only real long frames at 120 Hz, with a missed refresh %s", (missed) => {
+test("ignores a doubled cadence when direct 120 Hz intervals are present below the confirmation threshold", () => {
+  const intervals = samples([8.33, 16.67, 16.67, 16.67, 16.67, 16.67]);
+  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual(DEFAULT_REFRESH_INTERVAL);
+  expect(estimateRefreshInterval(samples([16.67], 120), OBSERVED_120_HZ)).toEqual(OBSERVED_120_HZ);
+});
+
+test("estimates 75 Hz from direct observations", () => {
+  expect(estimateRefreshInterval(samples([13.32, 13.4, 13.23, 26.67]), DEFAULT_REFRESH_INTERVAL))
+    .toEqual({ value: 1000 / 75, observed: true });
+});
+
+test.each([[13.9, 20.8], [13.82, 20.8], [16.67, 25]])("keeps %s / %s ms skipped-refresh clusters unconfirmed", (first, second) => {
+  const intervals = samples([first, first, second]);
+  expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual(DEFAULT_REFRESH_INTERVAL);
+});
+
+function runBenchmark(pattern: readonly number[], injectMiss: boolean) {
   const metrics = new BrowserFrameMetrics();
   const scene = new SandboxScene(null, 1, 0, true);
   const bench = new BenchmarkRun(5, scene);
@@ -66,17 +83,31 @@ test.each([false, true])("reports only real long frames at 120 Hz, with a missed
       metrics.snapshot(time, false);
       nextSnapshot += 250;
     }
-    if (missed && !injected && time >= 4000) {
+    if (injectMiss && !injected && time >= 4000) {
       time += 1000 / 60;
       injected = true;
     } else {
-      time += JITTERED_120_HZ[i % JITTERED_120_HZ.length];
+      time += pattern[i % pattern.length];
     }
   }
+  const refreshBeforeReset = metrics.snapshot(time, false).refreshInterval;
   metrics.resetCadence();
-  const report = bench.summarize(metrics.snapshot(time, false).refreshMs);
-  expect(report.refreshIntervalMs.value).toBe(1000 / 120);
+  const refresh = metrics.snapshot(time, false).refreshInterval;
+  expect(refresh).toEqual(refreshBeforeReset);
+  return bench.summarize(refresh);
+}
+
+test.each([false, true])("reports only real long frames at 120 Hz, with a missed refresh %s", (missed) => {
+  const report = runBenchmark(JITTERED_120_HZ, missed);
+  expect(report.refreshIntervalMs).toMatchObject(OBSERVED_120_HZ);
   expect(report.frameIntervalMs.p95).toBeCloseTo(9.3);
   expect(report.longFrameShare.thresholdMultiplier).toBe(1.25);
   expect(report.longFrameShare.value).toBe(missed ? 1 / report.sampleCount : 0);
+});
+
+test("labels the long-frame share as assumption-based when 144 Hz is GPU-bound from the first frame", () => {
+  const report = runBenchmark([13.9, 13.82, 20.8, 27.8], false);
+  expect(report.refreshIntervalMs).toMatchObject(DEFAULT_REFRESH_INTERVAL);
+  expect(report.longFrameShare.source).toContain("предполагаемый период");
+  expect(report.longFrameShare.value).toBeCloseTo(0.25, 1);
 });

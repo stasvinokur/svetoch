@@ -3,6 +3,11 @@ import type { TimerReliability } from "../ports/frame-metrics";
 
 export const GPU_BUDGET_MS = 9;
 const TIERS: readonly LightingPreset[] = ["high", "medium", "low", "potato"];
+const REFERENCE_PIXELS = 1920 * 1080;
+const REFERENCE_RC_SHARE = 2.8 / 4.65;
+const FULL_JFA_WORK = 0.35 + 3.63 + 0.29;
+const HALF_JFA_WORK = 0.24 + 0.86 + 0.07;
+const JFA_AREA_WORK = (FULL_JFA_WORK - HALF_JFA_WORK) / (1 - 0.25);
 
 export function guessQuality(renderer: string, browser: string): { preset: LightingPreset; software: boolean } {
   const software = /swiftshader|llvmpipe|basic render driver|software rasterizer/i.test(renderer);
@@ -28,20 +33,38 @@ export interface CalibrationSample {
   readonly pixels: number;
 }
 
-function rcWork(preset: LightingPreset): number {
-  const config = LIGHTING_PRESETS[preset];
-  const active = Math.ceil(config.count / 2);
-  const averageCascades = active + (config.count - active) / config.upperPeriod;
-  // JFA scales with SDF area, trace and merge with samples in the active atlases.
-  return 2 / config.jfaScale ** 2 + 1.6 * averageCascades / config.baseSpacing ** 2;
+export function rcWork(config: { baseSpacing: number; count: number; jfaScale: number; upperPeriod: number }): number {
+  const lower = Math.ceil(config.count / 2);
+  const active = lower + (config.count - lower) / config.upperPeriod;
+  const density = (4 / config.baseSpacing) ** 2;
+  const fullJfa = config.jfaScale === 1;
+  // UHD 730, Low and old Medium (Δ0=2). JFA fits a fixed cost plus SDF area.
+  const jfa = FULL_JFA_WORK - JFA_AREA_WORK * (1 - 1 / config.jfaScale ** 2);
+  // P6 per atlas and P7 per upper atlas, normalized to Low's probe density.
+  const trace = active * (fullJfa ? 3.94 / (5 * 4) : 1.04 / 4);
+  const merge = (active - 1) * (fullJfa ? 0.78 / (4 * 4) : 0.10 / 3);
+  return jfa + density * (trace + merge + 0.06); // P8 uses only the base grid.
+}
+
+function outputWork(pixels: number): number {
+  // P1, P2 and P9 use the fixed lighting grid. P11 scales with canvas pixels.
+  return 1.21 + 0.01 + 0.56 + pixels / REFERENCE_PIXELS;
+}
+
+const REFERENCE_REST = rcWork(LIGHTING_PRESETS.low) * (1 / REFERENCE_RC_SHARE - 1);
+const REFERENCE_OUTPUT = outputWork(REFERENCE_PIXELS);
+
+export function frameWork(preset: LightingPreset, pixels: number): number {
+  // For live total GPU timings, reserve the larger RC share from the Low sync run.
+  return rcWork(LIGHTING_PRESETS[preset]) + REFERENCE_REST * outputWork(pixels) / REFERENCE_OUTPUT;
 }
 
 export function predictedFrame(sample: CalibrationSample, preset: LightingPreset, pixels: number): number {
-  if (sample.rcMs === null) return sample.frameMs;
+  if (sample.rcMs === null) return sample.frameMs * frameWork(preset, pixels) / frameWork(sample.preset, sample.pixels);
   const rc = Math.min(sample.rcMs, sample.frameMs);
   const rest = sample.frameMs - rc;
-  return rc * rcWork(preset) / rcWork(sample.preset)
-    + rest * Math.max(1, pixels / sample.pixels);
+  return rc * rcWork(LIGHTING_PRESETS[preset]) / rcWork(LIGHTING_PRESETS[sample.preset])
+    + rest * outputWork(pixels) / outputWork(sample.pixels);
 }
 
 export function choosePreset(samples: readonly CalibrationSample[], pixels: (preset: LightingPreset) => number): LightingPreset {

@@ -2,14 +2,14 @@ import { expect, test } from "vitest";
 import { CascadeConfig, LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
 
-const cases: [LightingPreset, number[], number[], number, number, number, number][] = [
+const cases: [LightingPreset, number[], number[], number, number, number, number, number?][] = [
   ["high", [0, 1, 5, 21, 85, 341], [1, 2, 4, 8, 16, 32], 1536, 960, 1, 1],
-  ["medium", [0, 2, 10, 42, 170], [2, 4, 8, 16, 32], 768, 480, 1, 1],
+  ["medium", [0, 4, 20, 84, 340], [4, 8, 16, 32, 64], 384, 240, 1, 1, 256],
   ["low", [0, 4, 20, 84], [4, 8, 16, 32], 384, 240, 2, 1],
   ["potato", [0, 4, 20, 84], [4, 8, 16, 32], 384, 240, 2, 4],
 ];
 
-test.each(cases)("%s computes contiguous ray intervals and direction-first atlases", (name, starts, spacings, w, h, jfa, period) => {
+test.each(cases)("%s computes contiguous ray intervals and direction-first atlases", (name, starts, spacings, w, h, jfa, period, lastHeight = h) => {
   const preset = LIGHTING_PRESETS[name];
   const config = new CascadeConfig(preset.baseSpacing, preset.count, LIGHTING_WIDTH, LIGHTING_HEIGHT);
   expect(config.levels.map(({ start }) => start)).toEqual(starts);
@@ -17,16 +17,17 @@ test.each(cases)("%s computes contiguous ray intervals and direction-first atlas
   expect(config.levels.map(({ spacing }) => spacing)).toEqual(spacings);
   expect(preset.jfaScale).toBe(jfa);
   expect(preset.upperPeriod).toBe(period);
-  expect(config.capacity).toBe(w * h * starts.length);
+  expect(config.capacity).toBe(w * (h * (starts.length - 1) + lastHeight));
 
   for (const [index, level] of config.levels.entries()) {
+    const height = index === starts.length - 1 ? lastHeight : h;
     expect(level.rays).toBe(4 ** (index + 1));
     expect(level.raySide).toBe(2 ** (index + 1));
     expect(level.columns).toBe(w / level.raySide);
-    expect(level.rows).toBe(h / level.raySide);
-    expect([level.traceWidth, level.traceHeight]).toEqual([w, h]);
-    expect([level.mergeWidth, level.mergeHeight]).toEqual([w / 2, h / 2]);
-    expect(level.capacity).toBe(w * h);
+    expect(level.rows).toBe(height / level.raySide);
+    expect([level.traceWidth, level.traceHeight]).toEqual([w, height]);
+    expect([level.mergeWidth, level.mergeHeight]).toEqual([w / 2, height / 2]);
+    expect(level.capacity).toBe(w * height);
   }
 });
 

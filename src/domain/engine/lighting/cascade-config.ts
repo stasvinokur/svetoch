@@ -1,6 +1,6 @@
 export const LIGHTING_PRESETS = {
   high: { baseSpacing: 1, count: 6, jfaScale: 1, upperPeriod: 1 },
-  medium: { baseSpacing: 2, count: 5, jfaScale: 1, upperPeriod: 1 },
+  medium: { baseSpacing: 4, count: 5, jfaScale: 1, upperPeriod: 1 },
   low: { baseSpacing: 4, count: 4, jfaScale: 2, upperPeriod: 1 },
   potato: { baseSpacing: 4, count: 4, jfaScale: 2, upperPeriod: 4 },
 } as const;

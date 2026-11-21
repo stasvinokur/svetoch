@@ -4,6 +4,7 @@ import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
 import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality } from "@app/engine/quality-calibration";
 import { initialQuality, parsePreset, presetStep, QUALITY_STEPS, qualityPolicy, type QualityStep } from "@app/engine/quality-policy";
+import type { RefreshInterval } from "@app/engine/refresh-interval";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
 import { LoadZone, type LoadedZone } from "@app/game/load-zone";
 import { ZoneScene } from "@app/game/zone-scene";
@@ -242,6 +243,7 @@ function startRadiance(
       return false;
     }
     if (next !== step) bench?.recordChange(next);
+    if (byte !== forceByte && auto && !bench?.completed) prepared = false;
     step = next;
     forceByte = byte;
     hud.setQuality(QUALITY_STEPS[step], step);
@@ -252,16 +254,17 @@ function startRadiance(
     hud.showSyncStatus("");
     return true;
   };
-  const calibrator = new QualityCalibrator(renderer, clock, (preset) => {
-    const target = canvasResolution(width, height, recording ? 1 : window.devicePixelRatio, preset, false);
+  const pixelsFor = (preset: LightingPreset, half = false) => {
+    const target = canvasResolution(width, height, recording ? 1 : window.devicePixelRatio, preset, half);
     return target.width * target.height;
-  }, (preset) => applyStep(presetStep(preset), forceByte));
+  };
+  const calibrator = new QualityCalibrator(renderer, clock, pixelsFor, (preset) => applyStep(presetStep(preset), forceByte));
 
   const prepare = () => {
     try {
-      if (selectAtStartup || renderer.timerReliability === "unverified") {
+      if (auto || renderer.timerReliability === "unverified") {
         loop.stop();
-        const selected = calibrator.run(frame, QUALITY_STEPS[step], selectAtStartup);
+        const selected = calibrator.run(frame, QUALITY_STEPS[step], canvas.width * canvas.height, selectAtStartup);
         if (selected) cache.write(selected);
       }
     } catch (error) {
@@ -276,7 +279,7 @@ function startRadiance(
     }
   };
 
-  const publish = (run: BenchmarkRun, refreshMs: number) => {
+  const publish = (run: BenchmarkRun, refreshInterval: RefreshInterval) => {
     renderer.pollTimers();
     const reliability = renderer.timerReliability;
     const gpuPasses = renderer.gpuPasses;
@@ -296,7 +299,7 @@ function startRadiance(
       try { spritePassMs = renderer.measureSpritePass(frame, 16); } catch (error) { console.warn(error); }
     }
     const report = {
-      ...run.summarize(refreshMs),
+      ...run.summarize(refreshInterval),
       gpu: { reliability, ...describePasses(gpuPasses, syncPasses, game !== null, true) },
       sync,
       browser,
@@ -332,10 +335,15 @@ function startRadiance(
     const now = clock.now();
     const reliability = renderer.timerReliability;
     const snapshot = metrics.snapshot(now, reliability === "reliable");
-    if (active && bench?.completed && !published) publish(bench, snapshot.refreshMs);
+    if (active && bench?.completed && !published) publish(bench, snapshot.refreshInterval);
     if (active && auto && prepared && !bench?.completed) {
       if (snapshot.frameP95 !== null) {
-        const next = qualityPolicy(quality, snapshot, now);
+        const higher = Math.max(0, step - 1) as QualityStep;
+        const next = qualityPolicy(quality, snapshot, now, {
+          pixels: canvas.width * canvas.height,
+          nextPixels: pixelsFor(QUALITY_STEPS[higher], higher === 3),
+          syncSample: calibrator.lastSample,
+        });
         quality = next.step === step || applyStep(next.step, forceByte) ? next : initialQuality(step, now);
       } else if (quality.overSince !== null || quality.underSince !== null) {
         quality = { ...quality, overSince: null, underSince: null };

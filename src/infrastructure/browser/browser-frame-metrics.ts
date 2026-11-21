@@ -1,6 +1,6 @@
 import { PercentileWindow } from "@app/engine/percentile-window";
 import type { QualityMetrics } from "@app/engine/quality-policy";
-import { DEFAULT_REFRESH_INTERVAL_MS, estimateRefreshInterval } from "@app/engine/refresh-interval";
+import { DEFAULT_REFRESH_INTERVAL, estimateRefreshInterval, type RefreshInterval } from "@app/engine/refresh-interval";
 import type { FrameMetrics } from "@app/ports/frame-metrics";
 
 export class BrowserFrameMetrics implements FrameMetrics {
@@ -10,7 +10,7 @@ export class BrowserFrameMetrics implements FrameMetrics {
   private readonly raf = new PercentileWindow(2048, 2000);
   private lastFrame = NaN;
   private lastRaf = NaN;
-  private refresh = DEFAULT_REFRESH_INTERVAL_MS;
+  private refresh = DEFAULT_REFRESH_INTERVAL;
   cpuMs = 0;
 
   readonly observeRaf = (time: number): void => {
@@ -40,7 +40,9 @@ export class BrowserFrameMetrics implements FrameMetrics {
     this.raf.clear();
   }
 
-  snapshot(time: number, useGpu: boolean): QualityMetrics & { frameP50: number | null; frameP99: number | null } {
+  snapshot(time: number, useGpu: boolean): QualityMetrics & {
+    frameP50: number | null; frameP99: number | null; refreshInterval: RefreshInterval;
+  } {
     this.frames.expire(time);
     this.cpu.expire(time);
     this.gpu.expire(time);
@@ -55,7 +57,8 @@ export class BrowserFrameMetrics implements FrameMetrics {
       rafP05: this.raf.count >= 5 ? this.raf.percentile(0.05) : null,
       rafP95: this.raf.percentile(0.95),
       rafP99: this.raf.percentile(0.99),
-      refreshMs: this.refresh,
+      refreshMs: this.refresh.value,
+      refreshInterval: this.refresh,
     };
   }
 }

@@ -8,6 +8,8 @@ const BUDGET_MS = 500;
 const REPETITIONS = 2;
 
 export class QualityCalibrator {
+  private sample: CalibrationSample | null = null;
+
   constructor(
     private readonly renderer: RadianceRenderer,
     private readonly clock: Clock,
@@ -15,11 +17,15 @@ export class QualityCalibrator {
     private readonly configure: (preset: LightingPreset) => boolean,
   ) {}
 
-  run(frame: RenderFrame, initial: LightingPreset, select: boolean): LightingPreset | null {
+  get lastSample(): CalibrationSample | null { return this.sample; }
+
+  run(frame: RenderFrame, initial: LightingPreset, initialPixels: number, select: boolean): LightingPreset | null {
+    this.sample = null;
     const deadline = this.clock.now() + BUDGET_MS;
     this.renderer.render(frame);
     if (!select) {
       const frameMs = this.renderer.measureBatch(frame, false, REPETITIONS);
+      this.sample = { preset: initial, rcMs: null, frameMs, pixels: initialPixels };
       if (this.clock.now() < deadline) this.renderer.validateTimers(frame, REPETITIONS, frameMs);
       return null;
     }
@@ -29,10 +35,11 @@ export class QualityCalibrator {
       return rcMs > GPU_BUDGET_MS && this.configure("potato") ? "potato" : null;
     }
     const frameMs = this.renderer.measureBatch(frame, false, REPETITIONS);
+    const first = { preset: initial, rcMs, frameMs, pixels: initialPixels };
+    this.sample = first;
     if (this.clock.now() + frameMs * 3 < deadline) {
       this.renderer.validateTimers(frame, REPETITIONS, frameMs);
     }
-    const first = { preset: initial, rcMs, frameMs, pixels: this.pixels(initial) };
     const samples: CalibrationSample[] = [first];
     const candidate = choosePreset(samples, this.pixels);
     const trialMs = predictedFrame(first, candidate, this.pixels(candidate));
@@ -42,7 +49,9 @@ export class QualityCalibrator {
       const trialFrame = this.renderer.measureBatch(frame, false, REPETITIONS);
       const trialRc = this.clock.now() + trialFrame * 3 < deadline
         ? this.renderer.measureBatch(frame, true, REPETITIONS) : null;
-      samples.push({ preset: candidate, frameMs: trialFrame, rcMs: trialRc, pixels: this.pixels(candidate) });
+      const trial = { preset: candidate, frameMs: trialFrame, rcMs: trialRc, pixels: this.pixels(candidate) };
+      this.sample = trial;
+      samples.push(trial);
     }
 
     const chosen = choosePreset(samples, this.pixels);

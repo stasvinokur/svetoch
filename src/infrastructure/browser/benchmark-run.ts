@@ -1,6 +1,7 @@
 import type { RenderFrame } from "@app/dto/render-frame";
 import { PercentileWindow } from "@app/engine/percentile-window";
 import { QUALITY_STEPS, type QualityStep } from "@app/engine/quality-policy";
+import type { RefreshInterval } from "@app/engine/refresh-interval";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 
 const WARMUP_MS = 3000;
@@ -69,20 +70,24 @@ export class BenchmarkRun {
     return { zone, progress, emitters: { p50: this.emitterCounts?.percentile(0.5) ?? null, max: this.maxEmitters } };
   }
 
-  summarize(refreshMs: number) {
+  summarize(refresh: RefreshInterval) {
     const source = "приблизительно (CPU/интервал)" as const;
     return {
       durationSeconds: this.seconds,
       warmupSeconds: this.warmupMs / 1000,
       sampleCount: this.frameIntervals.count,
-      refreshIntervalMs: { source, value: refreshMs },
+      refreshIntervalMs: { source, ...refresh },
       frameIntervalMs: {
         source,
         p50: this.frameIntervals.percentile(0.50),
         p95: this.frameIntervals.percentile(0.95),
         p99: this.frameIntervals.percentile(0.99),
       },
-      longFrameShare: { source, value: this.frameIntervals.shareAbove(1.25 * refreshMs), thresholdMultiplier: 1.25 },
+      longFrameShare: {
+        source: refresh.observed ? source : "приблизительно (предполагаемый период обновления)",
+        value: this.frameIntervals.shareAbove(1.25 * refresh.value),
+        thresholdMultiplier: 1.25,
+      },
       cpuP95Ms: { source, value: this.cpuTimes.percentile(0.95) },
       initialPreset: QUALITY_STEPS[this.initial],
       changes: this.changes,

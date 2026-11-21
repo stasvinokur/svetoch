@@ -1,21 +1,56 @@
 import type { PercentileWindow } from "./percentile-window";
 
-export const DEFAULT_REFRESH_INTERVAL_MS = 1000 / 60;
+export interface RefreshInterval {
+  readonly value: number;
+  readonly observed: boolean;
+}
 
-const FASTER_RATES_HZ = [240, 165, 144, 120, 100, 90, 75] as const;
+export const DEFAULT_REFRESH_INTERVAL: RefreshInterval = { value: 1000 / 60, observed: false };
+
+const STANDARD_RATES_HZ = [240, 165, 144, 120, 100, 90, 75, 60] as const;
 const PERIOD_TOLERANCE = 0.04;
 const MIN_MATCHES = 12;
 const MIN_SHARE = 0.25;
 
-/** Short intervals need a cluster of direct observations. Missed refreshes can only lengthen the cadence. */
-export function estimateRefreshInterval(intervals: PercentileWindow, previousMs: number): number {
-  if (intervals.count < MIN_MATCHES) return previousMs;
-  const required = Math.max(MIN_MATCHES, Math.ceil(intervals.count * MIN_SHARE));
-  for (const hz of FASTER_RATES_HZ) {
-    const period = 1000 / hz;
-    if (period >= previousMs) break;
-    const tolerance = period * PERIOD_TOLERANCE;
-    if (intervals.countBetween(period - tolerance, period + tolerance) >= required) return period;
+const PERIODS = STANDARD_RATES_HZ.map((hz, index) => {
+  const period = 1000 / hz;
+  const tolerance = period * PERIOD_TOLERANCE;
+  let min = period - tolerance;
+  let max = period + tolerance;
+  let fasterAliases = 0;
+  const skipped: { min: number; max: number }[] = [];
+  for (let i = 0; i < index; i++) {
+    const faster = 1000 / STANDARD_RATES_HZ[i];
+    const multiple = Math.round(period / faster);
+    const alias = multiple * faster;
+    if (multiple < 2 || Math.abs(alias - period) > 2 * tolerance) continue;
+    fasterAliases |= 1 << i;
+    // Reject samples closer to a skipped-refresh interval (e.g. 2 × 144 Hz vs 75 Hz).
+    if (alias < period) min = Math.max(min, (period + alias) / 2);
+    if (alias > period) max = Math.min(max, (period + alias) / 2);
+    // One more missed refresh distinguishes a faster cadence from multiples of this period.
+    const nextAlias = alias + faster;
+    const jitter = nextAlias * PERIOD_TOLERANCE;
+    skipped.push({ min: nextAlias - jitter, max: nextAlias + jitter });
   }
-  return previousMs;
+  return { period, min, max, fasterAliases, skipped };
+});
+
+/** Prefer direct observations and keep the confirmed period through dropped frames. */
+export function estimateRefreshInterval(intervals: PercentileWindow, previous: RefreshInterval): RefreshInterval {
+  if (intervals.count < MIN_MATCHES) return previous;
+  const required = Math.max(MIN_MATCHES, Math.ceil(intervals.count * MIN_SHARE));
+  let seen = 0;
+  for (let i = 0; i < PERIODS.length; i++) {
+    const { period, min, max, fasterAliases, skipped } = PERIODS[i];
+    if (period > previous.value || (period === previous.value && previous.observed)) break;
+    const matches = intervals.countBetween(min, max);
+    if (matches < MIN_MATCHES) continue;
+    if (matches >= required && (seen & fasterAliases) === 0
+        && !skipped.some((range) => intervals.countBetween(range.min, range.max) >= required)) {
+      return { value: period, observed: true };
+    }
+    seen |= 1 << i;
+  }
+  return previous;
 }
