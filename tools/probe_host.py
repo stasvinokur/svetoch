@@ -4,17 +4,24 @@ import base64
 import hashlib
 import random
 import shutil
+import sys
 from datetime import date
-from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from struct import pack
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
+PROJECT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(PROJECT))
+
+from tools.serve_like_host import DEFAULT_PROFILE
+
+
 PYODIDE_VERSION = "314.0.8"
 BIG_FILE_SIZE = 10 * 1024 * 1024
-BIG_FILE = "files/big-10mb.bin"
+BIG_FILE = "files/big-10mb.data"
 SPIKE_FILE = "spike/rc.html"
 SPIKE_MARKER = "<!-- rc-spike -->"
 SPIKE_LINK = '<a href="./spike/rc.html">RC-спайк (замер освещения)</a>'
@@ -26,21 +33,17 @@ def plan_layout(include_spike: bool) -> dict[str, str]:
         "index.html": "probe/index.html",
         "report.js": "probe/report.js",
         "pyodide-worker.js": "probe/pyodide-worker.js",
-        "pyodide-worker.mjs": "probe/pyodide-worker.js",
         "files/classic.js": "probe/files/classic.js",
         "files/module.js": "probe/files/module.js",
-        "files/module.mjs": "probe/files/module.js",
     }
     pyodide = "node_modules/pyodide"
     renamed = {
         "pyodide.mjs": "pyodide.js",
         "pyodide.asm.mjs": "pyodide.asm.js",
         "pyodide.asm.wasm": "pyodide.asm.wasm",
-        "python_stdlib.zip": "python_stdlib.bin",
+        "python_stdlib.zip": "python_stdlib.data",
         "pyodide-lock.json": "pyodide-lock.json",
     }
-    for name in (*renamed, "pyodide.js"):
-        sources[f"py/{PYODIDE_VERSION}/{name}"] = f"{pyodide}/{name}"
     for name, target in renamed.items():
         sources[f"py/{PYODIDE_VERSION}-renamed/{target}"] = f"{pyodide}/{name}"
     if include_spike:
@@ -54,28 +57,36 @@ def small_fixtures() -> dict[str, bytes]:
         "/+DgfwAHogNA+Q6FZwAAAABJRU5ErkJggg=="
     )
     webp = base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAAAfQ//73v/+BiA==")
-    archive = BytesIO()
-    with ZipFile(archive, "w") as zipped:
-        zipped.writestr(ZipInfo("sample.txt"), b"svetoch probe\n")
+    html = b"<!doctype html><title>Svetoch probe</title>\n"
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 
+    # The media and font signatures are samples for HTTP delivery, not playback.
     return {
-        "files/sample.wasm": b"\x00asm\x01\x00\x00\x00",
-        "files/sample.zip": archive.getvalue(),
-        "files/sample.json": b'{"probe":true}\n',
-        "files/sample.png": png,
-        "files/sample.bin": b"\x00\x01\x02\xff",
-        "files/sample.txt": b"svetoch hosting probe\n",
-        "files/sample.py": b"print(1 + 1)\n",
-        # A WOFF2 signature is enough to probe delivery. No font is loaded.
-        "files/sample.woff2": b"wOF2" + bytes(44),
+        "files/sample.html": html,
+        "files/sample.htm": html,
         "files/sample.css": b":root { --probe: 1; }\n",
-        "files/sample.svg": b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>\n',
+        "files/sample.wasm": b"\x00asm\x01\x00\x00\x00",
+        "files/sample.json": b'{"probe":true}\n',
+        "files/sample.xml": b'<?xml version="1.0"?><probe/>\n',
+        "files/sample.png": png,
+        "files/sample.jpg": jpeg,
+        "files/sample.jpeg": jpeg,
         "files/sample.webp": webp,
-        "files/sample.glsl": b"#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n",
-        "files/sample.mem": b"\x00\x01\x02\x03",
-        "files/sample.data": b"svetoch sample data\n",
-        "files/sample.map": b'{"version":3,"sources":[],"names":[],"mappings":""}\n',
         "files/sample.ico": pack("<HHHBBBBHHII", 0, 1, 1, 1, 1, 0, 0, 1, 32, len(png), 22) + png,
+        "files/sample.mp3": b"ID3\x04" + bytes(6),
+        "files/sample.ogg": b"OggS" + bytes(23),
+        "files/sample.wav": b"RIFF\x04\x00\x00\x00WAVE",
+        "files/sample.m4a": b"\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A ",
+        "files/sample.aac": b"\xff\xf1\x50\x80\x00\xff\xfc",
+        "files/sample.mp4": b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00isom",
+        "files/sample.webm": b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm",
+        "files/sample.data": b"svetoch sample data\n",
+        "files/sample.unityweb": b"svetoch sample data\n",
+        "files/sample.woff": b"wOFF" + bytes(40),
+        "files/sample.woff2": b"wOF2" + bytes(44),
+        "files/sample.ttf": b"\x00\x01\x00\x00" + bytes(8),
+        "files/sample.otf": b"OTTO" + bytes(8),
+        "files/sample.map": b'{"version":3,"sources":[],"names":[],"mappings":""}\n',
     }
 
 
@@ -87,6 +98,10 @@ def write_file(root: Path, relative: str, content: bytes) -> None:
 
 def build_probe(project: Path, build_date: date) -> Path:
     layout = plan_layout((project / SPIKE_FILE).is_file())
+    fixtures = small_fixtures()
+    for target in (*layout, *fixtures, BIG_FILE):
+        if PurePosixPath(target).suffix not in DEFAULT_PROFILE.allowed_extensions:
+            raise ValueError(f"Расширение вне белого списка хостинга: {target}")
     release = project / "release"
     release.mkdir(exist_ok=True)
     destination = release / "probe"
@@ -100,7 +115,7 @@ def build_probe(project: Path, build_date: date) -> Path:
             index = stage / "index.html"
             html = index.read_text(encoding="utf-8")
             index.write_text(html.replace(SPIKE_MARKER, SPIKE_LINK), encoding="utf-8")
-        for target, content in small_fixtures().items():
+        for target, content in fixtures.items():
             write_file(stage, target, content)
         write_file(stage, BIG_FILE, random.Random(314).randbytes(BIG_FILE_SIZE))
 
@@ -120,10 +135,9 @@ def build_probe(project: Path, build_date: date) -> Path:
 
 
 def main() -> None:
-    project = Path(__file__).resolve().parents[1]
     try:
-        archive = build_probe(project, date.today())
-    except OSError as error:
+        archive = build_probe(PROJECT, date.today())
+    except (OSError, ValueError) as error:
         raise SystemExit(f"Не удалось собрать probe: {error}") from error
 
     with ZipFile(archive) as zipped:
@@ -133,7 +147,7 @@ def main() -> None:
         print(f"Всего: {sum(entry.file_size for entry in entries)} B")
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    print(f"{archive.relative_to(project)}: {archive.stat().st_size} B")
+    print(f"{archive.relative_to(PROJECT)}: {archive.stat().st_size} B")
     print(f"SHA-256: {digest}")
 
 

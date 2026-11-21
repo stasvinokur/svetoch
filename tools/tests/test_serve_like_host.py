@@ -13,6 +13,36 @@ from tools.serve_like_host import (
 )
 
 
+OFFICIAL_MIME = {
+    "html": "text/html; charset=utf-8",
+    "htm": "text/html; charset=utf-8",
+    "js": "text/javascript",
+    "css": "text/css",
+    "wasm": "application/octet-stream",
+    "json": "application/json",
+    "xml": "application/xml",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "ico": "image/x-icon",
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "wav": "audio/wav",
+    "m4a": "audio/mp4",
+    "aac": "audio/aac",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "data": "application/octet-stream",
+    "unityweb": "application/octet-stream",
+    "woff": "font/woff",
+    "woff2": "font/woff2",
+    "ttf": "font/ttf",
+    "otf": "font/otf",
+    "map": "application/json",
+}
+
+
 @pytest.fixture
 def files():
     return {name: Path(name) for name in ("index.html", "files/test.wasm", "files/test.mjs", "files/test.mem")}
@@ -30,15 +60,25 @@ def test_nested_root_and_index_have_same_aggressive_cache(files):
     }
 
 
-def test_default_wasm_mime_is_wrong_and_mem_is_forbidden(files):
-    wasm = resolve_request(f"{DEFAULT_PREFIX}files/test.wasm", DEFAULT_PROFILE, files)
-    assert wasm.status == HTTPStatus.OK
-    assert wasm.file == files["files/test.wasm"]
-    assert wasm.headers["Content-Type"] == "application/octet-stream"
-    assert wasm.headers["Cache-Control"] == "max-age=604800"
-    blocked = resolve_request(f"{DEFAULT_PREFIX}files/test.mem", DEFAULT_PROFILE, files)
-    assert blocked.status == HTTPStatus.FORBIDDEN
-    assert blocked.file is None
+def test_default_allowlist_exactly_matches_organizer_list():
+    assert DEFAULT_PROFILE.allowed_extensions == frozenset(f".{ext}" for ext in OFFICIAL_MIME)
+
+
+@pytest.mark.parametrize(("extension", "mime"), OFFICIAL_MIME.items())
+def test_official_extensions_are_served_with_default_mime_and_cache(extension, mime):
+    name = f"files/test.{extension}"
+    response = resolve_request(f"{DEFAULT_PREFIX}{name}", DEFAULT_PROFILE, {name: Path(name)})
+    assert response.status == HTTPStatus.OK
+    assert response.file == Path(name)
+    assert response.headers == {"Content-Type": mime, "Cache-Control": "max-age=604800"}
+
+
+@pytest.mark.parametrize("extension", ["zip", "bin", "mjs", "txt", "py", "svg", "glsl", "mem"])
+def test_unlisted_extensions_are_forbidden_even_when_file_exists(extension):
+    name = f"files/test.{extension}"
+    response = resolve_request(f"{DEFAULT_PREFIX}{name}", DEFAULT_PROFILE, {name: Path(name)})
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert response.file is None
 
 
 def test_custom_profile_replaces_allowlist_and_merges_mime_overrides(files):

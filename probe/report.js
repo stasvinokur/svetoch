@@ -1,10 +1,11 @@
 "use strict";
 
 const filePaths = [
-  "classic.js", "module.js", "module.mjs", "sample.wasm", "sample.zip", "sample.json",
-  "sample.png", "sample.bin", "sample.txt", "sample.py", "sample.woff2", "sample.css",
-  "sample.svg", "sample.webp", "sample.glsl", "sample.mem", "sample.data", "sample.map",
-  "sample.ico", "big-10mb.bin",
+  "sample.html", "sample.htm", "classic.js", "module.js", "sample.css", "sample.wasm",
+  "sample.json", "sample.xml", "sample.png", "sample.jpg", "sample.jpeg", "sample.webp",
+  "sample.ico", "sample.mp3", "sample.ogg", "sample.wav", "sample.m4a", "sample.aac",
+  "sample.mp4", "sample.webm", "sample.data", "sample.unityweb", "sample.woff",
+  "sample.woff2", "sample.ttf", "sample.otf", "sample.map", "big-10mb.data",
 ].map((name) => `./files/${name}`);
 
 const executionTimeoutMs = 20_000;
@@ -114,7 +115,7 @@ async function loadScript(url, type) {
   }
 }
 
-async function runWorker(path, { timeoutMs = executionTimeoutMs, payload, onReady } = {}) {
+async function runWorker(path, { timeoutMs = executionTimeoutMs, onReady } = {}) {
   const worker = new Worker(path, { type: "module" });
   try {
     const running = new Promise((resolve, reject) => {
@@ -129,7 +130,6 @@ async function runWorker(path, { timeoutMs = executionTimeoutMs, payload, onRead
         reject(new Error(event.message || `Воркер ${path} не загрузился или не запустился`));
       });
       worker.addEventListener("messageerror", () => reject(new Error(`Некорректное сообщение от ${path}`)));
-      if (payload) worker.postMessage(payload);
     });
     return await withTimeout(running, timeoutMs);
   } finally {
@@ -165,15 +165,16 @@ async function check(name, operation) {
   return result;
 }
 
-async function checkPyodide(workerPath, renamed, workerErrors) {
-  const name = renamed ? "Pyodide 1+1 · имена .js / .bin" : "Pyodide 1+1 · исходные имена";
+async function checkPyodide(moduleWorker) {
+  const name = "Pyodide 1+1 · файлы .js и .data";
+  const workerPath = moduleWorker.status === "ok" ? "./pyodide-worker.js" : null;
   const result = {
     name, status: "ok", workerPath, durationMs: null, readyMs: null,
     resultMs: null, wasmMode: null, value: null, error: null,
   };
   if (!workerPath) {
     result.status = "skipped";
-    result.error = `Модульные воркеры недоступны. ${workerErrors.join(" | ")}`;
+    result.error = `Модульный воркер .js недоступен. ${moduleWorker.error}`;
     showCheck(result, result.error);
     return;
   }
@@ -181,7 +182,6 @@ async function checkPyodide(workerPath, renamed, workerErrors) {
   try {
     result.value = await runWorker(workerPath, {
       timeoutMs: pyodideTimeoutMs,
-      payload: { renamed },
       onReady({ wasmMode }) {
         result.readyMs = elapsed(started);
         result.wasmMode = wasmMode;
@@ -242,29 +242,20 @@ async function runProbe() {
     if (globalThis.probeClassicLoaded !== true) throw new Error("Classic-скрипт не выполнился");
   });
 
-  let pyodideWorkerPath = null;
-  const workerErrors = [];
-  for (const extension of ["js", "mjs"]) {
-    const path = `./files/module.${extension}`;
-    await check(`Module script .${extension}`, async () => {
-      const before = globalThis.probeModuleExecutions;
-      await loadScript(`${path}#script`, "module");
-      if (globalThis.probeModuleExecutions === before) throw new Error("Модульный скрипт не выполнился");
-    });
-    await check(`import() .${extension}`, async () => {
-      const url = new URL(`${path}#import`, document.baseURI).href;
-      const module = await withTimeout(import(url), executionTimeoutMs);
-      if (module.probeModule !== true) throw new Error("Модуль не вернул ожидаемый экспорт");
-    });
-    const result = await check(`Модульный воркер .${extension}`, async () => {
-      if (await runWorker(path) !== "probe-module") throw new Error("Воркер вернул неожиданный результат");
-    });
-    if (result.status === "ok") {
-      pyodideWorkerPath ??= `./pyodide-worker.${extension}`;
-    } else {
-      workerErrors.push(`.${extension}: ${result.error}`);
-    }
-  }
+  const modulePath = "./files/module.js";
+  await check("Module script .js", async () => {
+    const before = globalThis.probeModuleExecutions;
+    await loadScript(`${modulePath}#script`, "module");
+    if (globalThis.probeModuleExecutions === before) throw new Error("Модульный скрипт не выполнился");
+  });
+  await check("import() .js", async () => {
+    const url = new URL(`${modulePath}#import`, document.baseURI).href;
+    const module = await withTimeout(import(url), executionTimeoutMs);
+    if (module.probeModule !== true) throw new Error("Модуль не вернул ожидаемый экспорт");
+  });
+  const moduleWorker = await check("Модульный воркер .js", async () => {
+    if (await runWorker(modulePath) !== "probe-module") throw new Error("Воркер вернул неожиданный результат");
+  });
 
   await check("WASM · instantiateStreaming", async () => {
     await WebAssembly.instantiateStreaming(await wasmResponse());
@@ -273,10 +264,8 @@ async function runProbe() {
     await WebAssembly.instantiate(await (await wasmResponse()).arrayBuffer());
   });
 
-  progress.textContent = "Pyodide 1+1 · исходные имена…";
-  await checkPyodide(pyodideWorkerPath, false, workerErrors);
-  progress.textContent = "Pyodide 1+1 · имена .js / .bin…";
-  await checkPyodide(pyodideWorkerPath, true, workerErrors);
+  progress.textContent = "Pyodide 1+1…";
+  await checkPyodide(moduleWorker);
   progress.textContent = "Проверка завершена.";
 }
 

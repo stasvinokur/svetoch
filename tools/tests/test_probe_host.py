@@ -6,6 +6,7 @@ from zipfile import ZipFile
 import pytest
 
 from tools.probe_host import BIG_FILE, BIG_FILE_SIZE, build_probe
+from tools.serve_like_host import DEFAULT_PROFILE
 
 
 BUILD_DATE = date(2026, 11, 21)
@@ -32,33 +33,37 @@ def project(tmp_path):
     return tmp_path
 
 
-def test_probe_archive_has_root_index_all_fixtures_and_both_layouts(project):
+def test_probe_archive_has_root_index_official_fixtures_and_renamed_pyodide(project):
     archive = build_probe(project, BUILD_DATE)
     assert archive == project / "release/probe-20261121.zip"
     with ZipFile(archive) as zipped:
         names = set(zipped.namelist())
         assert "index.html" in names
         assert b"spike/rc.html" not in zipped.read("index.html")
-        assert {PurePosixPath(name).suffix for name in names if name.startswith("files/")} == {
-            ".js", ".mjs", ".wasm", ".zip", ".json", ".png", ".bin", ".txt", ".py",
-            ".woff2", ".css", ".svg", ".webp", ".glsl", ".mem", ".data", ".map", ".ico",
-        }
+        allowed = DEFAULT_PROFILE.allowed_extensions
+        assert {PurePosixPath(name).suffix for name in names} == allowed
+        samples = {name for name in names if name.startswith("files/")} - {"files/module.js", BIG_FILE}
+        assert len(samples) == len(allowed)
+        assert {PurePosixPath(name).suffix for name in samples} == allowed
+        assert all(zipped.getinfo(name).file_size > 0 for name in samples)
         assert zipped.read("files/sample.wasm") == b"\x00asm\x01\x00\x00\x00"
         assert zipped.read("files/classic.js") != zipped.read("files/module.js")
-        assert zipped.read("files/module.js") == zipped.read("files/module.mjs")
-        assert zipped.read("pyodide-worker.js") == zipped.read("pyodide-worker.mjs")
+        assert "pyodide-worker.js" in names
+        assert BIG_FILE == "files/big-10mb.data"
         big = zipped.getinfo(BIG_FILE)
         assert big.file_size == BIG_FILE_SIZE >= 10_000_000
         assert big.compress_size >= big.file_size
-        for name in PYODIDE_FILES:
-            assert zipped.read(f"py/314.0.8/{name}") == name.encode()
         renamed = "py/314.0.8-renamed/"
-        assert {name.removeprefix(renamed) for name in names if name.startswith(renamed)} == {
-            "pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.bin", "pyodide-lock.json",
+        expected = {
+            "pyodide.js": b"pyodide.mjs",
+            "pyodide.asm.js": b"pyodide.asm.mjs",
+            "pyodide.asm.wasm": b"pyodide.asm.wasm",
+            "python_stdlib.data": b"python_stdlib.zip",
+            "pyodide-lock.json": b"pyodide-lock.json",
         }
-        assert zipped.read(f"{renamed}pyodide.js") == b"pyodide.mjs"
-        assert zipped.read(f"{renamed}pyodide.asm.js") == b"pyodide.asm.mjs"
-        assert zipped.read(f"{renamed}python_stdlib.bin") == b"python_stdlib.zip"
+        assert {name for name in names if name.startswith("py/")} == {renamed + name for name in expected}
+        for name, content in expected.items():
+            assert zipped.read(renamed + name) == content
         assert zipped.testzip() is None
     assert (project / "release/probe" / BIG_FILE).stat().st_size == BIG_FILE_SIZE
 

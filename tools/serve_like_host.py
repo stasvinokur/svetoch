@@ -1,8 +1,10 @@
 """Serve a local build under a contest-style URL with configurable HTTP quirks.
 
-The default profile is an assumption: .mem is blocked, JavaScript is served as
-JavaScript, WASM is served as application/octet-stream, and files (including
-index.html) are cacheable for a week. An optional JSON profile can override:
+The default allowlist is the organizer's am98pln list from 21.11.2026. The
+hosting server sets Content-Type itself. Until the probe measures the actual
+headers, the local profile models WASM as application/octet-stream and caches
+files (including index.html) for a week. An optional JSON profile can override
+the local settings:
 
     {
       "allowed_extensions": [".html", ".js", ".mjs", ".wasm", ".bin"],
@@ -30,24 +32,47 @@ from urllib.parse import unquote
 
 
 DEFAULT_PREFIX = "/gamedev/builds/1/"
+BINARY_MIME = "application/octet-stream"
+OFFICIAL_EXTENSIONS = frozenset(
+    f".{extension}"
+    for extension in (
+        "html htm js css wasm json xml png jpg jpeg webp ico mp3 ogg wav m4a aac mp4 webm "
+        "data unityweb woff woff2 ttf otf map"
+    ).split()
+)
 DEFAULT_MIME = {
     ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
     ".js": "text/javascript",
     ".mjs": "text/javascript",
     ".css": "text/css",
     ".json": "application/json",
+    ".xml": "application/xml",
     ".zip": "application/zip",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
     ".txt": "text/plain; charset=utf-8",
     ".py": "text/plain; charset=utf-8",
+    ".woff": "font/woff",
     ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
     ".svg": "image/svg+xml",
     ".webp": "image/webp",
     ".glsl": "text/plain; charset=utf-8",
     ".map": "application/json",
     ".ico": "image/x-icon",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".data": BINARY_MIME,
+    ".unityweb": BINARY_MIME,
 }
-BINARY_MIME = "application/octet-stream"
 
 
 @dataclass(frozen=True)
@@ -58,7 +83,7 @@ class HostProfile:
 
 
 DEFAULT_PROFILE = HostProfile(
-    frozenset(DEFAULT_MIME) | {".wasm", ".bin", ".data"},
+    OFFICIAL_EXTENSIONS,
     {".wasm": BINARY_MIME},
     "max-age=604800",
 )

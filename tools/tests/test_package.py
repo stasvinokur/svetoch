@@ -1,7 +1,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 import pytest
@@ -60,6 +60,8 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
         chunk = "assets/chunk-4162436445665f33.js"
         tile = "assets/tile-4162436445665f35.png"
         assert set(names) == {"index.html", "version.json", build["entry"], *build["css"], chunk, tile}
+        assert set(plan.files) == set(names)
+        assert {PurePosixPath(name).suffix for name in plan.files} <= DEFAULT_PROFILE.allowed_extensions
         assert zipped.read("index.html") == (project / "bootstrap" / "index.html").read_bytes()
         assert zipped.read(build["entry"]) == f'import("./{Path(chunk).name}");'.encode()
         assert zipped.read(build["css"][1]) == f"body{{background:url(./{Path(tile).name})}}".encode()
@@ -82,6 +84,13 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
 
 
 @pytest.mark.parametrize(("extra", "message"), [
+    ("assets/file-abcdef12.zip", "Расширение вне белого списка"),
+    ("assets/file-abcdef12.bin", "Расширение вне белого списка"),
+    ("assets/file-abcdef12.mjs", "Расширение вне белого списка"),
+    ("assets/file-abcdef12.txt", "Расширение вне белого списка"),
+    ("assets/file-abcdef12.py", "Расширение вне белого списка"),
+    ("assets/file-abcdef12.svg", "Расширение вне белого списка"),
+    ("assets/file-abcdef12.glsl", "Расширение вне белого списка"),
     ("assets/file-abcdef12.mem", "Расширение вне белого списка"),
     ("assets/File-abcdef12.js", "Недопустимое имя"),
     ("assets/file space-abcdef12.js", "Недопустимое имя"),
@@ -114,7 +123,7 @@ def test_refuses_missing_entry_from_manifest(project):
 
 
 def test_startup_limits_count_uncompressed_files_and_exclude_lazy_paths(project):
-    payload = project / "dist" / "large-12345678.bin"
+    payload = project / "dist" / "large-12345678.data"
     lazy = project / "dist" / LAZY
     lazy.parent.mkdir()
     with lazy.open("wb") as stream:
@@ -129,6 +138,13 @@ def test_startup_limits_count_uncompressed_files_and_exclude_lazy_paths(project)
         stream.truncate(STARTUP_LIMIT)
     with pytest.raises(ValueError, match="превышает 10 МБ"):
         package_build(project, COMMIT, BUILT_AT)
+
+
+def test_release_plan_accepts_every_official_extension():
+    allowed = DEFAULT_PROFILE.allowed_extensions
+    files = {f"assets/sample-abcdef12{extension}": 1 for extension in allowed}
+    files["index.html"] = 1
+    assert plan_archive(files, allowed).files == files
 
 
 @pytest.mark.parametrize(("size", "warning"), [(STARTUP_WARNING, False), (STARTUP_LIMIT, True)])
