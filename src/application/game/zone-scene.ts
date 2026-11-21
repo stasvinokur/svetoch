@@ -14,6 +14,7 @@ import type { RenderFrame } from "../dto/render-frame";
 import { RcSprite } from "../dto/rc-sprite";
 import type { InputSource } from "../ports/input-source";
 import type { LoadedZone } from "./load-zone";
+import type { ZoneAudio } from "./zone-audio";
 
 const COLOR_ACTIONS = [InputAction.color1, InputAction.color2, InputAction.color3, InputAction.color4];
 const FIRST_THROW = 39;
@@ -36,6 +37,7 @@ export class ZoneScene {
   readonly camera: Camera;
   readonly bounceEnabled = true;
   beginScriptStep?: () => void;
+  audio?: ZoneAudio;
   selectedColor = 0;
   hint: HintKind | null = null;
   time = 0;
@@ -82,7 +84,7 @@ export class ZoneScene {
       dy = this.renderedY + this.inputState.aimY * VIEW_HEIGHT - originY;
       if (Math.abs(dx) > 0.1) this.player.facing = Math.sign(dx);
     }
-    this.flares.throwFrom(x, originY, dx, dy, color);
+    if (this.flares.throwFrom(x, originY, dx, dy, color)) this.audio?.throwFlare(x, this.camera.x);
     this.lightRevision++;
   }
 
@@ -108,8 +110,12 @@ export class ZoneScene {
     if (this.tourSeconds) return;
     const input = this.inputState;
     this.input?.read(input);
+    if (input.wasPressed(InputAction.mute)) this.audio?.toggleMute();
     this.beginScriptStep?.();
-    if (this.progress.finished) return;
+    if (this.progress.finished) {
+      this.stepAudio(dt);
+      return;
+    }
     this.time += dt;
     const direction = Number(input.isDown(InputAction.moveRight)) - Number(input.isDown(InputAction.moveLeft));
     this.player.step(dt, direction, input.isDown(InputAction.jump), input.wasPressed(InputAction.jump));
@@ -128,8 +134,13 @@ export class ZoneScene {
       this.completedHints |= 1;
     }
     this.advanceLights(dt);
+    this.stepAudio(dt);
     this.updateHint();
   };
+
+  private stepAudio(dt: number): void {
+    this.audio?.step(dt, this.player, this.camera.x, this.flares, this.fireflies, this.progress.finished);
+  }
 
   private updateHint(): void {
     this.hint = this.progress.atExit && !this.progress.finished ? "action" : null;
@@ -248,6 +259,8 @@ export class ZoneScene {
     const pose = !player.grounded ? 2 : player.walking ? Math.floor(this.time * 8) % 2 : 0;
     const x = this.tourSeconds ? player.x : player.previousX + (player.x - player.previousX) * alpha;
     const y = this.tourSeconds ? player.y : player.previousY + (player.y - player.previousY) * alpha;
+    frame.probeX = x;
+    frame.probeY = y - player.height / 2;
     frame.addSprite(Math.round(x) - 4, Math.round(y) - 16, 8, 16, 0xffffffff,
       (pose + RcSprite.standing) | (player.facing < 0 ? RcSprite.flip : 0));
   };

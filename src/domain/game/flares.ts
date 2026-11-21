@@ -43,13 +43,13 @@ export class Flares {
 
   constructor(private readonly terrain: Terrain) {}
 
-  throwFrom(x: number, y: number, dx: number, dy: number, color: number | LinearColor): void {
+  throwFrom(x: number, y: number, dx: number, dy: number, color: number | LinearColor): boolean {
     const length = Math.hypot(dx, dy);
-    if (length === 0) return;
+    if (length === 0) return false;
     for (let i = 0; i < FLARE_LIMIT; i++) {
       if (this.serial[i] === 0) {
         this.ignite(i, x, y, dx * SPEED / length, dy * SPEED / length, color);
-        return;
+        return true;
       }
     }
     const index = (this.pendingHead + Math.min(this.pendingCount, FLARE_LIMIT - 1)) % FLARE_LIMIT;
@@ -60,6 +60,7 @@ export class Flares {
     this.pendingColor[index] = color;
     this.pendingCount = Math.min(FLARE_LIMIT, this.pendingCount + 1);
     this.evictOldest();
+    return true;
   }
 
   private ignite(i: number, x: number, y: number, vx: number, vy: number, color: number | LinearColor): void {

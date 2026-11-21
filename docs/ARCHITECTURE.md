@@ -66,3 +66,16 @@ API выполняет py-lite. «Стоп» и Ctrl+C завершают вор
 а шаг симуляции и рендер продолжаются.
 
 [Минимальный Python-API](PYTHON_API.md)
+
+## Порты звука
+
+`ZoneAudio` читает линейную яркость, средний RGB и время последнего замера
+через `LightProbe`. `RadianceRenderer` реализует этот порт с помощью P12.
+При смене пресета или восстановлении WebGL выборка появляется заново.
+
+`AudioOutput` принимает настройки фильтра и микса, один пакет `AudioCues`
+на шаг симуляции и команды управления звуком. `AudioCues` хранит разовые
+события и уровни горящих огней в переиспользуемых типизированных массивах.
+`BrowserAudioOutput` создаёт граф WebAudio после жеста пользователя.
+[AudioOutput](../src/application/ports/audio-output.ts),
+[LightProbe](../src/application/ports/light-probe.ts)

@@ -62,13 +62,39 @@ function setup() {
   const graph = new PassGraph(timer);
   const frame = new RenderFrame(0, 0);
   for (const pass of PASS_NAMES) graph.add(pass, () => {});
-  function render(time: number, calibrating = false): void {
+  function render(time: number, calibrating = false, probe = true): void {
     timer.beginFrame(time, calibrating);
-    graph.run(frame);
+    if (probe) graph.run(frame);
+    else graph.runBeforeLast(frame);
     timer.endFrame();
   }
   return { gl, timer, metrics, render };
 }
+
+test("keeps P12 timing across frames in which the readback was skipped", () => {
+  const { gl, timer, metrics, render } = setup();
+  timer.startCalibration();
+  timer.finishCalibration(5);
+  render(1, true, false);
+  gl.complete();
+  timer.poll();
+
+  render(2, false, false);
+  gl.complete();
+  timer.poll();
+  expect(timer.averages.at(-1)).toBeNaN();
+
+  render(3);
+  gl.complete();
+  timer.poll();
+  expect(timer.averages.at(-1)).toBe(0.5);
+  gl.durationNs = 1_000_000;
+  render(4, false, false);
+  gl.complete();
+  timer.poll();
+  expect(timer.averages.at(-1)).toBe(0.5);
+  expect(metrics.samples.at(-1)).toEqual([4, PASS_NAMES.length - 1]);
+});
 
 test("checks GPU timing against the paired sync series before publishing live samples", () => {
   const { gl, timer, metrics, render } = setup();

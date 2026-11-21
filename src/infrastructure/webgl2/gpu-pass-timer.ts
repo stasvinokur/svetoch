@@ -9,7 +9,8 @@ const LIGHTING_PASSES = [
 
 export const SPRITE_PASS = "P10 sprites";
 export const BASE_PASS_NAMES = [...LIGHTING_PASSES, "P11 post"] as const;
-export const PASS_NAMES = [...LIGHTING_PASSES, SPRITE_PASS, "P11 post"] as const;
+export const PROBE_PASS = "P12 probe";
+export const PASS_NAMES = [...LIGHTING_PASSES, SPRITE_PASS, "P11 post", PROBE_PASS] as const;
 
 const RING_SIZE = 4;
 const EMA_WEIGHT = 0.2;
@@ -25,6 +26,7 @@ export class GpuPassTimer implements PassTiming {
   private readonly queries: WebGLQuery[] = [];
   private readonly timestamps = new Float64Array(RING_SIZE);
   private readonly kinds = new Uint8Array(RING_SIZE);
+  private readonly counts = new Uint8Array(RING_SIZE);
   private readonly sample: Float64Array;
   readonly averages: Float64Array;
   private head = 0;
@@ -46,6 +48,7 @@ export class GpuPassTimer implements PassTiming {
   ) {
     this.sample = new Float64Array(passCount);
     this.averages = new Float64Array(passCount);
+    this.averages.fill(NaN);
     if (!ext) return;
     for (let i = 0; i < RING_SIZE * this.passCount; i++) {
       const query = gl.createQuery();
@@ -92,6 +95,7 @@ export class GpuPassTimer implements PassTiming {
 
   endFrame(): void {
     if (this.slot < 0) return;
+    this.counts[this.slot] = this.cursor - this.slot * this.passCount;
     this.slot = -1;
     this.pending++;
   }
@@ -101,6 +105,7 @@ export class GpuPassTimer implements PassTiming {
       if (this.kinds[i] === LIVE) this.kinds[i] = 0;
     }
     this.hasAverages = false;
+    this.averages.fill(NaN);
     this.metrics.resetGpu();
   }
 
@@ -118,12 +123,13 @@ export class GpuPassTimer implements PassTiming {
 
     while (this.pending) {
       const first = this.head * this.passCount;
-      for (let i = this.passCount - 1; i >= 0; i--) {
+      const count = this.counts[this.head];
+      for (let i = count - 1; i >= 0; i--) {
         if (!gl.getQueryParameter(this.queries[first + i], gl.QUERY_RESULT_AVAILABLE)) return;
       }
       let total = 0;
       if (this.kinds[this.head] !== 0) {
-        for (let i = 0; i < this.passCount; i++) {
+        for (let i = 0; i < count; i++) {
           this.sample[i] = Number(gl.getQueryParameter(this.queries[first + i], gl.QUERY_RESULT)) / 1e6;
           total += this.sample[i];
         }
@@ -137,8 +143,8 @@ export class GpuPassTimer implements PassTiming {
           this.reliability = classifyTimers(this.calibrationTotal / this.calibrationCount, this.calibrationSync);
         }
       } else if (this.kinds[this.head] === LIVE) {
-        for (let i = 0; i < this.passCount; i++) {
-          this.averages[i] = this.hasAverages
+        for (let i = 0; i < count; i++) {
+          this.averages[i] = Number.isFinite(this.averages[i])
             ? this.averages[i] + EMA_WEIGHT * (this.sample[i] - this.averages[i]) : this.sample[i];
         }
         this.hasAverages = true;

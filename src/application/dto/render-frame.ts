@@ -10,6 +10,8 @@ export class RenderFrame implements CameraView {
   bounceEnabled = true;
   lightRevision = 0;
   sceneTime = 0;
+  probeX = NaN;
+  probeY = NaN;
 
   readonly spriteX: Float32Array;
   readonly spriteY: Float32Array;
@@ -59,6 +61,7 @@ export class RenderFrame implements CameraView {
     this.bounceEnabled = true;
     this.lightRevision = 0;
     this.sceneTime = 0;
+    this.probeX = this.probeY = NaN;
     this.spriteCount = 0;
     this.emitterCount = 0;
     this.droppedSprites = 0;

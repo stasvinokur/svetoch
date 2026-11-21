@@ -1,6 +1,6 @@
 import type { RenderFrame } from "@app/dto/render-frame";
 import type { PassMetrics } from "@app/dto/pass-metrics";
-import { BASE_PASS_NAMES, PASS_NAMES, SPRITE_PASS } from "../gpu-pass-timer";
+import { BASE_PASS_NAMES, PASS_NAMES, PROBE_PASS, SPRITE_PASS } from "../gpu-pass-timer";
 import type { RadianceRenderer } from "../radiance-renderer";
 
 export function describePasses(
@@ -11,7 +11,10 @@ export function describePasses(
   const names = sprites ? PASS_NAMES : BASE_PASS_NAMES;
   for (let i = 0; i < names.length; i++) {
     if (!legacyReport && !sprites && names[i] === "P11 post") passesMs[SPRITE_PASS] = null;
-    if (!legacyReport || names[i] !== SPRITE_PASS) passesMs[names[i]] = samples?.[i] ?? null;
+    const name = names[i];
+    if (legacyReport && (name === SPRITE_PASS || name === PROBE_PASS)) continue;
+    const ms = samples?.[i];
+    passesMs[name] = ms !== undefined && Number.isFinite(ms) ? ms : null;
   }
   return { source: sync ? "sync-замер" : gpu ? "GPU-замер" : null, passesMs };
 }

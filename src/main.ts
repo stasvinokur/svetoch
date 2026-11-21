@@ -8,8 +8,10 @@ import type { RefreshInterval } from "@app/engine/refresh-interval";
 import { XRay } from "@app/engine/xray";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
 import { LoadZone, type LoadedZone } from "@app/game/load-zone";
+import { ZoneAudio } from "@app/game/zone-audio";
 import { ZoneScene } from "@app/game/zone-scene";
 import { MAX_EXTRA_LIGHTS, SandboxScene } from "@app/game/sandbox-scene";
+import type { AudioOutput, MusicTrack } from "@app/ports/audio-output";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { FixedStep } from "@domain/engine/sim/fixed-step";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
@@ -24,6 +26,7 @@ import { PerformanceClock } from "@infra/browser/performance-clock";
 import { QualityCache } from "@infra/browser/quality-cache";
 import { RafScheduler } from "@infra/browser/raf-scheduler";
 import { SandboxPointerInput } from "@infra/browser/sandbox-pointer-input";
+import { BrowserAudioOutput } from "@infra/webaudio/browser-audio-output";
 import { SPRITE_PASS } from "@infra/webgl2/gpu-pass-timer";
 import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer } from "@infra/webgl2/radiance-renderer";
@@ -145,6 +148,7 @@ function mountPythonConsole(screen: DemoScreen, hud: SandboxHud, game: ZoneScene
 
 function startRadiance(
   screen: DemoScreen, context: GlContext, params: URLSearchParams, zone: LoadedZone | null,
+  musicTracks?: Readonly<Record<MusicTrack, string>>,
 ): void {
   const { canvas } = screen;
   const rendererName = context.capabilities.renderer;
@@ -194,11 +198,33 @@ function startRadiance(
   const metrics = new BrowserFrameMetrics();
   const scheduler = new RafScheduler(metrics.observeRaf);
   const renderer = new RadianceRenderer(context, canvas, scene.world, zone?.materials ?? SANDBOX_MATERIALS,
-    scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity, zone?.liquid);
+    scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity,
+    zone?.liquid, game !== null && !recording);
   const xrayState = new XRay(renderer);
   const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
   const zoneHud = game && !recording ? new ZoneHud(screen.stage) : null;
-  if (game && !recording) consoleOpen = mountPythonConsole(screen, hud, game);
+  if (game && !recording) {
+    const audio: AudioOutput = new BrowserAudioOutput(musicTracks ?? {});
+    audio.setTrack(params.get("music") === "dawn" ? "dawn" : "cave");
+    game.audio = new ZoneAudio(audio, renderer, game.zone.definition.id, seed);
+    screen.controls.append(" · M — звук");
+    window.addEventListener("keydown", (event) => {
+      if (event.isTrusted && !event.repeat && !event.isComposing && document.activeElement === canvas) audio.start();
+    }, true);
+    canvas.addEventListener("pointerdown", (event) => {
+      if (event.isTrusted && event.button === 0 && event.pointerType === "mouse") audio.start();
+    });
+    canvas.addEventListener("click", (event) => {
+      if (event.isTrusted) audio.start();
+    });
+    const updateAudioVisibility = (): void => {
+      if (document.hidden) audio.pause();
+      else audio.resume();
+    };
+    document.addEventListener("visibilitychange", updateAudioVisibility);
+    updateAudioVisibility();
+    consoleOpen = mountPythonConsole(screen, hud, game);
+  }
   let quality = initialQuality(step, clock.now());
   let calibrationSamples: CalibrationSamples = {};
   let active = false;
@@ -464,12 +490,15 @@ const context = GlContext.create(screen.canvas);
 async function start(context: GlContext): Promise<void> {
   let loadingZone = !core && !sandbox;
   try {
+    const audioBench = params.get("bench");
+    const music = loadingZone && audioBench !== "auto" && parsePreset(audioBench) === null
+      ? import("@infra/webaudio/music-tracks").catch(() => undefined) : undefined;
     const zone = loadingZone
       ? await new LoadZone(new BrowserZoneAssets(zoneManifest, zoneMaterials), palette).execute()
       : null;
     loadingZone = false;
     if (core) startCore(screen, context);
-    else startRadiance(screen, context, params, zone);
+    else startRadiance(screen, context, params, zone, await music);
     screen.canvas.focus({ preventScroll: true });
     if (params.get("lose") === "1") context.debugLoseContext();
   } catch (error) {

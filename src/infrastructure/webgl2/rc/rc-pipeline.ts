@@ -19,6 +19,7 @@ import seedFragment from "../shaders/rc/seed.frag.glsl?raw";
 import syncFragment from "../shaders/rc/sync.frag.glsl?raw";
 import traceFragment from "../shaders/rc/trace.frag.glsl?raw";
 import { RcDebugViews } from "./rc-debug-views";
+import { ProbeReadback } from "./probe-readback";
 import { RcSprites } from "./rc-sprites";
 import { RcResources, type RcProgram, type RcTarget } from "./rc-resources";
 
@@ -33,6 +34,7 @@ interface CascadeTargets {
 type DebugOutput = Exclude<DebugSelection, { view: "final" }>;
 
 export class RcPipeline {
+  readonly probe: ProbeReadback | null;
   private readonly sceneGraph: PassGraph;
   private readonly rcGraph: PassGraph;
   private readonly outputGraph: PassGraph;
@@ -70,6 +72,7 @@ export class RcPipeline {
   private lastLightRevision = -1;
   private lastBounceEnabled = false;
   private frameIndex = 0;
+  private probeFrame = 0;
   private activeCount = 0;
 
   constructor(
@@ -85,6 +88,7 @@ export class RcPipeline {
     private readonly outsideMaterial: number,
     spriteCapacity: number,
     private readonly liquidMaterial?: number,
+    readPlayerLight = false,
   ) {
     this.sceneGraph = new PassGraph(timing ?? undefined);
     this.rcGraph = new PassGraph(timing ?? undefined);
@@ -185,9 +189,11 @@ export class RcPipeline {
     this.outputGraph.add(PASS_NAMES[8], this.drawLighting);
     if (this.sprites) this.outputGraph.add(SPRITE_PASS, this.drawSprites);
     this.outputGraph.add(BASE_PASS_NAMES[9], this.drawPost);
+    this.probe = readPlayerLight ? new ProbeReadback(gl, byteFormat) : null;
   }
 
   destroy(): void {
+    this.probe?.destroy();
     this.registry.destroy();
   }
 
@@ -195,7 +201,9 @@ export class RcPipeline {
     this.debugViews ??= new RcDebugViews(this.gl, this.resources);
   }
 
-  render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugOutput): void {
+  render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugOutput, timeMs?: number): void {
+    // Copy a completed readback before queuing the new frame's drawing commands.
+    if (timeMs !== undefined) this.probe?.poll();
     const zoneMoved = !this.historyValid || frame.zoneX !== this.historyX || frame.zoneY !== this.historyY;
     const sceneChanged = zoneMoved || this.world.dirty !== null || frame.lightRevision !== this.lastLightRevision
       || frame.bounceEnabled !== this.lastBounceEnabled;
@@ -210,6 +218,7 @@ export class RcPipeline {
     } else {
       this.outputGraph.run(frame);
     }
+    if (timeMs !== undefined && this.probe) this.sampleProbe(frame, timeMs);
 
     const previous = this.previous;
     this.previous = this.current;
@@ -222,6 +231,22 @@ export class RcPipeline {
     this.lastLightRevision = frame.lightRevision;
     this.lastBounceEnabled = frame.bounceEnabled;
     this.frameIndex++;
+  }
+
+  private sampleProbe(frame: RenderFrame, timeMs: number): void {
+    const probe = this.probe!;
+    if (this.probeFrame++ % 4 !== 0 || !probe.available
+        || !Number.isFinite(frame.probeX) || !Number.isFinite(frame.probeY)) return;
+    const { level, phaseX, phaseY } = this.cascades[0];
+    // Matches P9: world Y down is also increasing texel Y in the RC targets.
+    const x = (frame.probeX - frame.zoneX - phaseX) / level.spacing;
+    const y = (frame.probeY - frame.zoneY - phaseY) / level.spacing;
+    this.timing?.begin();
+    try {
+      probe.issue(this.current, x, y, frame.probeX, frame.probeY, timeMs);
+    } finally {
+      this.timing?.end();
+    }
   }
 
   private drawDebug(frame: RenderFrame, debug: DebugOutput): void {

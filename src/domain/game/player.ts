@@ -28,6 +28,9 @@ export class Player {
   grounded = false;
   walking = false;
   inLiquid = false;
+  jumped = false;
+  landed = false;
+  impactSpeed = 0;
   private coyote = 0;
   private jumpBuffer = 0;
 
@@ -54,6 +57,8 @@ export class Player {
     this.grounded = this.blocked(this.x, this.y + GROUND_PROBE);
     this.inLiquid = this.sampleLiquid();
     this.walking = false;
+    this.jumped = this.landed = false;
+    this.impactSpeed = 0;
   }
 
   blocked(x: number, feet: number): boolean {
@@ -61,6 +66,8 @@ export class Player {
   }
 
   step(dt: number, direction: number, jumpDown: boolean, jumpPressed: boolean): void {
+    const wasGrounded = this.grounded;
+    this.jumped = false;
     this.previousX = this.x;
     this.previousY = this.y;
     if (direction !== 0) this.facing = direction;
@@ -73,13 +80,17 @@ export class Player {
       this.velocityY = -this.launchSpeed;
       this.coyote = this.jumpBuffer = 0;
       this.grounded = false;
+      this.jumped = true;
     }
     if (!jumpDown) this.velocityY = Math.max(this.velocityY, -this.launchSpeed * 0.46);
 
     const acceleration = this.gravity * (this.inLiquid && this.velocityY >= 0 ? 0.48 : 1);
     const dy = (this.velocityY + 0.5 * acceleration * dt) * dt;
     this.velocityY += acceleration * dt;
+    const impactSpeed = this.velocityY;
     this.moveVertical(dy);
+    this.landed = !wasGrounded && this.grounded && impactSpeed > 20;
+    this.impactSpeed = this.landed ? impactSpeed : 0;
     this.walking = this.grounded && Math.abs(this.x - this.previousX) > 0.01;
   }
 
