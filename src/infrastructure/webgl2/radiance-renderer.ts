@@ -1,18 +1,24 @@
 import type { RenderFrame } from "@app/dto/render-frame";
 import type { FrameMetrics, TimerReliability } from "@app/ports/frame-metrics";
 import type { Renderer, RendererStateListener } from "@app/ports/renderer";
-import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
+import { DEBUG_VIEWS, type DebugSelection, type RendererDebug } from "@app/ports/renderer-debug";
+import { CascadeConfig, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
 import type { GlContext } from "./gl-context";
 import { BASE_PASS_NAMES, GpuPassTimer, PASS_NAMES } from "./gpu-pass-timer";
+import { describePasses } from "./rc/benchmark-report";
 import { RcPipeline } from "./rc/rc-pipeline";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
 
-export class RadianceRenderer implements Renderer {
+export class RadianceRenderer implements Renderer, RendererDebug {
+  readonly views = DEBUG_VIEWS;
   private readonly timer: RegisteredResource<GpuPassTimer>;
   private pipeline: RegisteredResource<RcPipeline>;
+  private cascadeConfig: CascadeConfig;
+  private debugView: Exclude<DebugSelection, { view: "final" }> | undefined;
+  private syncPasses: Float64Array | null = null;
 
   constructor(
     private readonly context: GlContext,
@@ -27,6 +33,7 @@ export class RadianceRenderer implements Renderer {
     private readonly spriteCapacity = 0,
     private readonly liquidMaterial?: number,
   ) {
+    this.cascadeConfig = CascadeConfig.forPreset(preset);
     this.timer = context.resources.register({
       create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics,
         spriteCapacity ? PASS_NAMES.length : BASE_PASS_NAMES.length),
@@ -36,6 +43,25 @@ export class RadianceRenderer implements Renderer {
   }
 
   get timerReliability(): TimerReliability { return this.timer.current?.reliability ?? "unavailable"; }
+
+  get lightingPreset(): LightingPreset { return this.preset; }
+  get cascadeLevels() { return this.cascadeConfig.levels; }
+
+  setDebugView(selection: DebugSelection): void {
+    if (selection.view === "final") {
+      this.debugView = undefined;
+    } else {
+      this.pipeline.current?.prepareDebugViews();
+      this.debugView = selection;
+    }
+  }
+
+  readPassTimings() {
+    return describePasses(this.timerReliability === "reliable" ? this.gpuPasses : null,
+      this.syncPasses, this.spriteCapacity > 0);
+  }
+
+  resetSyncTimings(): void { this.syncPasses = null; }
 
   get gpuPasses(): Float64Array | null {
     const timer = this.timer.current;
@@ -57,15 +83,18 @@ export class RadianceRenderer implements Renderer {
     if (preset === this.preset && forceByte === this.forceByte) return;
     const previousPreset = this.preset;
     const previousFormat = this.forceByte;
+    const previousConfig = this.cascadeConfig;
     this.pipeline.release();
     this.resetGpuSamples();
     this.preset = preset;
     this.forceByte = forceByte;
+    if (preset !== previousPreset) this.cascadeConfig = CascadeConfig.forPreset(preset);
     try {
       this.pipeline = this.registerPipeline();
     } catch (error) {
       this.preset = previousPreset;
       this.forceByte = previousFormat;
+      this.cascadeConfig = previousConfig;
       this.pipeline = this.registerPipeline();
       throw error;
     }
@@ -84,12 +113,14 @@ export class RadianceRenderer implements Renderer {
   render(frame: RenderFrame, timeMs?: number): void {
     if (!this.context.canRender) return;
     const timer = this.timer.current;
+    const debugView = this.debugView;
     if (timeMs !== undefined) {
       timer?.poll();
-      timer?.beginFrame(timeMs, false);
+      // Live queries describe the standard graph, including its P11 pass.
+      if (!debugView) timer?.beginFrame(timeMs, false);
     }
     try {
-      this.pipeline.current?.render(frame);
+      this.pipeline.current?.render(frame, undefined, debugView);
     } finally {
       if (timeMs !== undefined) timer?.endFrame();
     }
@@ -115,7 +146,7 @@ export class RadianceRenderer implements Renderer {
   }
 
   measurePasses(frame: RenderFrame, repetitions: number): Float64Array {
-    return this.activePipeline.measurePasses(frame, repetitions);
+    return this.syncPasses = this.activePipeline.measurePasses(frame, repetitions);
   }
 
   measureSpritePass(frame: RenderFrame, repetitions: number): number | null {
@@ -141,9 +172,11 @@ export class RadianceRenderer implements Renderer {
   private createPipeline(byte: boolean): RcPipeline {
     const resources = new ResourceRegistry();
     try {
-      return new RcPipeline(this.context.gl, resources, this.world, this.materials,
-                            this.emitterCapacity, this.preset, byte, this.timer.current, this.outsideMaterial, this.spriteCapacity,
-                            this.liquidMaterial);
+      const pipeline = new RcPipeline(this.context.gl, resources, this.world, this.materials,
+        this.emitterCapacity, this.preset, this.cascadeConfig, byte, this.timer.current, this.outsideMaterial,
+        this.spriteCapacity, this.liquidMaterial);
+      if (this.debugView) pipeline.prepareDebugViews();
+      return pipeline;
     } catch (error) {
       resources.destroy();
       throw error;

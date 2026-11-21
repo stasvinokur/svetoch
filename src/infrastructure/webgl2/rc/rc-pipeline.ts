@@ -1,5 +1,6 @@
 import type { RenderFrame } from "@app/dto/render-frame";
-import { CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
+import type { DebugSelection } from "@app/ports/renderer-debug";
+import { type CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
@@ -17,6 +18,7 @@ import sceneFragment from "../shaders/rc/scene.frag.glsl?raw";
 import seedFragment from "../shaders/rc/seed.frag.glsl?raw";
 import syncFragment from "../shaders/rc/sync.frag.glsl?raw";
 import traceFragment from "../shaders/rc/trace.frag.glsl?raw";
+import { RcDebugViews } from "./rc-debug-views";
 import { RcSprites } from "./rc-sprites";
 import { RcResources, type RcProgram, type RcTarget } from "./rc-resources";
 
@@ -28,11 +30,15 @@ interface CascadeTargets {
   phaseY: number;
 }
 
+type DebugOutput = Exclude<DebugSelection, { view: "final" }>;
+
 export class RcPipeline {
   private readonly sceneGraph: PassGraph;
   private readonly rcGraph: PassGraph;
   private readonly outputGraph: PassGraph;
   private readonly programs;
+  private readonly resources: RcResources;
+  private debugViews: RcDebugViews | null = null;
   private readonly worldTexture;
   private readonly palette;
   private readonly albedo;
@@ -47,7 +53,6 @@ export class RcPipeline {
   private readonly sprites: RcSprites | null;
   private readonly directions: readonly WebGLTexture[];
   private readonly cascades: readonly CascadeTargets[];
-  private readonly config: CascadeConfig;
   private readonly upperStart: number;
   private readonly upperPeriod: number;
   private readonly vao;
@@ -74,6 +79,7 @@ export class RcPipeline {
     materials: readonly Material[],
     emitterCapacity: number,
     preset: LightingPreset,
+    private readonly config: CascadeConfig,
     readonly byteFormat: boolean,
     private readonly timing: GpuPassTimer | null,
     private readonly outsideMaterial: number,
@@ -83,11 +89,10 @@ export class RcPipeline {
     this.sceneGraph = new PassGraph(timing ?? undefined);
     this.rcGraph = new PassGraph(timing ?? undefined);
     this.outputGraph = new PassGraph(timing ?? undefined);
-    const { baseSpacing, count, jfaScale, upperPeriod } = LIGHTING_PRESETS[preset];
-    this.config = new CascadeConfig(baseSpacing, count, LIGHTING_WIDTH, LIGHTING_HEIGHT);
-    this.upperStart = Math.ceil(count / 2);
+    const { jfaScale, upperPeriod } = LIGHTING_PRESETS[preset];
+    this.upperStart = Math.ceil(config.levels.length / 2);
     this.upperPeriod = upperPeriod;
-    const resources = new RcResources(gl, registry, byteFormat, jfaScale);
+    const resources = this.resources = new RcResources(gl, registry, byteFormat, jfaScale);
     const cave = liquidMaterial !== undefined;
     const caveDefine = cave ? "#define CAVE_MATERIALS\n" : "";
 
@@ -186,7 +191,11 @@ export class RcPipeline {
     this.registry.destroy();
   }
 
-  render(frame: RenderFrame, benchmarkIndex?: number): void {
+  prepareDebugViews(): void {
+    this.debugViews ??= new RcDebugViews(this.gl, this.resources);
+  }
+
+  render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugOutput): void {
     const zoneMoved = !this.historyValid || frame.zoneX !== this.historyX || frame.zoneY !== this.historyY;
     const sceneChanged = zoneMoved || this.world.dirty !== null || frame.lightRevision !== this.lastLightRevision
       || frame.bounceEnabled !== this.lastBounceEnabled;
@@ -195,7 +204,12 @@ export class RcPipeline {
     this.gl.bindVertexArray(this.vao);
     this.sceneGraph.run(frame);
     this.rcGraph.run(frame);
-    this.outputGraph.run(frame);
+    if (debug) {
+      this.outputGraph.runBeforeLast(frame);
+      this.drawDebug(frame, debug);
+    } else {
+      this.outputGraph.run(frame);
+    }
 
     const previous = this.previous;
     this.previous = this.current;
@@ -208,6 +222,19 @@ export class RcPipeline {
     this.lastLightRevision = frame.lightRevision;
     this.lastBounceEnabled = frame.bounceEnabled;
     this.frameIndex++;
+  }
+
+  private drawDebug(frame: RenderFrame, debug: DebugOutput): void {
+    const views = this.debugViews!;
+    if (debug.view === "scene") {
+      views.drawScene(debug.layer === "albedo" ? this.albedo : this.emission, debug.layer, frame);
+    } else if (debug.view === "distance") {
+      views.drawDistance(this.distance.texture, frame);
+    } else {
+      const index = Number.isInteger(debug.index) ? Math.max(0, Math.min(debug.index, this.cascades.length - 1)) : 0;
+      const cascade = this.cascades[index];
+      views.drawCascade(cascade.trace.texture, cascade.level.columns, cascade.level.rows);
+    }
   }
 
   measureBatch(frame: RenderFrame, rcOnly: boolean, repetitions: number): number {

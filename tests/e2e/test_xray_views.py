@@ -1,0 +1,181 @@
+from itertools import combinations
+import json
+
+from PIL import Image
+from playwright.sync_api import expect
+
+from test_gi_sandbox import gi_page
+
+
+def wait_for_frames(page, count=2):
+    frame = page.evaluate("window.giProbe.frames")
+    page.wait_for_function("target => window.giProbe.frames >= target", arg=frame + count, timeout=45_000)
+
+
+def screenshot_histogram(canvas, path):
+    # The overlay shares the stage with the canvas. Capture only the rendered pixels.
+    canvas.screenshot(path=path, style=".xray-panel { visibility: hidden !important; }")
+    with Image.open(path) as image:
+        counts = image.convert("L").histogram()
+    total = sum(counts)
+    return [count / total for count in counts]
+
+
+def histogram_distance(first, second):
+    return sum(abs(a - b) for a, b in zip(first, second, strict=True)) * 0.5
+
+
+def test_xray_views_capture_distinct_pixels_and_close_to_final(demo_url, gi_page, tmp_path):
+    page, errors = gi_page
+    url = f"{demo_url}?sandbox&q=low&fmt=8&lights=2"
+    page.goto(url)
+    wait_for_frames(page)
+    canvas = page.locator("canvas")
+    panel = page.locator("#xray-timing")
+    toggle = page.get_by_role("button", name="F1 Рентген")
+    expect(panel).to_be_hidden()
+    canvas.focus()
+    # Freeze the feedback history so the final image can be compared after closing.
+    page.keyboard.press("b")
+    expect(page.get_by_text("Отскок выкл")).to_be_visible()
+    wait_for_frames(page)
+    closed_before = screenshot_histogram(canvas, tmp_path / "closed-before.png")
+
+    page.evaluate("""() => window.addEventListener('keydown', event => {
+        if (event.code === 'F1') window.f1Prevented = event.defaultPrevented;
+    })""")
+    tabs = len(page.context.pages)
+    page.keyboard.press("F1")
+    expect(panel).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    assert page.evaluate("window.f1Prevented") is True
+    assert len(page.context.pages) == tabs
+    assert page.url == url
+    expect(panel.get_by_text("Пресет low · RGBA8", exact=False)).to_be_visible()
+    expect(panel.get_by_role("rowheader", name="P10 sprites")).to_be_attached()
+
+    histograms = {}
+    for view, label in [("final", "Итог"), ("scene", "Сцена"), ("distance", "Поле расстояний"), ("cascade", "Каскад")]:
+        option = panel.get_by_role("button", name=label, exact=True)
+        option.click()
+        expect(option).to_have_attribute("aria-pressed", "true")
+        wait_for_frames(page)
+        histograms[view] = screenshot_histogram(canvas, tmp_path / f"{view}.png")
+    for first, second in combinations(histograms, 2):
+        assert histogram_distance(histograms[first], histograms[second]) > 0.02, (first, second)
+
+    expect(panel.get_by_role("button", name="Предыдущий каскад")).to_be_disabled()
+    expect(panel.get_by_text("Каскад 0: 192×120 проб, 4 направлений, интервал [0, 4)", exact=False)).to_be_visible()
+    page.keyboard.press("]")
+    expect(panel.get_by_text("Каскад 1 из 0–3")).to_be_visible()
+    expect(panel.get_by_text("Каскад 1: 96×60 проб, 16 направлений, интервал [4, 20)", exact=False)).to_be_visible()
+    panel.get_by_role("button", name="Следующий каскад").click()
+    page.keyboard.press("]")
+    expect(panel.get_by_role("button", name="Следующий каскад")).to_be_disabled()
+    page.keyboard.press("[")
+    expect(panel.get_by_text("Каскад 2 из 0–3")).to_be_visible()
+
+    page.keyboard.press("x")
+    expect(panel).to_be_hidden()
+    wait_for_frames(page)
+    closed_after = screenshot_histogram(canvas, tmp_path / "closed-after.png")
+    assert histogram_distance(histograms["final"], closed_after) < 0.01
+    assert histogram_distance(closed_before, closed_after) < 0.01
+    toggle.click()
+    expect(panel).to_be_visible()
+    toggle.click()
+    expect(panel).to_be_hidden()
+    assert errors == []
+
+
+def test_xray_reports_sync_timings_and_game_input_stays_live(demo_url, gi_page):
+    page, errors = gi_page
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });")
+    page.goto(f"{demo_url}?q=potato")
+    wait_for_frames(page)
+    canvas = page.locator("canvas")
+    panel = page.locator("#xray-timing")
+    canvas.focus()
+    page.keyboard.press("x")
+    expect(panel).to_be_visible()
+    expect(page.locator(".render-stats")).to_contain_text("RGBA")
+    panel.get_by_role("button", name="Сцена", exact=True).click()
+    panel.get_by_role("button", name="Эмиссия", exact=True).click()
+    expect(panel.get_by_role("button", name="Эмиссия")).to_have_attribute("aria-pressed", "true")
+    wait_for_frames(page)
+
+    start_x = page.evaluate("window.__SVETOCH_ZONE__.playerX")
+    page.keyboard.press("f")
+    page.wait_for_function("window.__SVETOCH_ZONE__.activeFlares === 1")
+    page.keyboard.down("d")
+    try:
+        page.wait_for_function("x => window.__SVETOCH_ZONE__.playerX > x + 8", arg=start_x, timeout=45_000)
+    finally:
+        page.keyboard.up("d")
+
+    measure = panel.get_by_role("button", name="Замерить проходы (с синхронизацией)")
+    expect(measure).to_be_enabled(timeout=45_000)
+    measure.click()
+    expect(panel.get_by_text("Sync-замер завершён.")).to_be_visible(timeout=45_000)
+    for name in ["P10 sprites", "P11 post"]:
+        expect(panel.get_by_role("row").filter(has_text=name)).to_contain_text("sync-замер")
+
+    panel.get_by_role("button", name="Скопировать отчёт").click()
+    fallback = panel.get_by_role("textbox", name="Строка отчёта")
+    expect(fallback).to_be_focused()
+    line = fallback.input_value()
+    assert "\r" not in line and "\n" not in line
+    assert fallback.evaluate("field => field.selectionStart === 0 && field.selectionEnd === field.value.length")
+    report = json.loads(line)
+    assert report["version"] == page.locator("header span").inner_text().removeprefix("v")
+    assert report["browser"] and report["renderer"]
+    assert report["preset"] == "potato"
+    assert report["format"] in {"RGBA8", "RGBA16F"}
+    assert report["canvas"] == canvas.evaluate("canvas => ({width: canvas.width, height: canvas.height})")
+    assert report["timings"]["source"] == "sync-замер"
+    assert report["timings"]["passesMs"]["P10 sprites"] >= 0
+    assert report["frameP95"]["source"] == "приблизительно (CPU/интервал)"
+    assert errors == []
+
+
+def test_xray_auto_measures_without_gpu_timers(demo_url, gi_page):
+    page, errors = gi_page
+    page.add_init_script("""(() => {
+        const gl = WebGL2RenderingContext.prototype;
+        const getExtension = gl.getExtension;
+        const readPixels = gl.readPixels;
+        window.xraySyncReads = 0;
+        gl.getExtension = function (name) {
+            return name === 'EXT_disjoint_timer_query_webgl2' ? null : getExtension.call(this, name);
+        };
+        gl.readPixels = function (...args) {
+            window.xraySyncReads++;
+            return readPixels.apply(this, args);
+        };
+    })()""")
+    page.goto(f"{demo_url}?sandbox&q=low")
+    wait_for_frames(page)
+    expect(page.get_by_role("status", include_hidden=True)).to_have_count(1)
+    assert page.evaluate("window.xraySyncReads") == 0
+    page.keyboard.press("F1")
+    panel = page.locator("#xray-timing")
+    post = panel.get_by_role("row").filter(has_text="P11 post")
+    expect(post).to_contain_text("sync-замер", timeout=45_000)
+    reads = page.evaluate("window.xraySyncReads")
+    assert reads > 0
+
+    # The selects are wrapped in their labels, so the accessible name includes the option text.
+    preset = page.locator("label", has_text="Пресет").locator("select")
+    frame_format = page.locator("label", has_text="Формат").locator("select")
+    for control, value in [(preset, "potato"), (frame_format, "8")]:
+        control.select_option(value)
+        page.wait_for_function("reads => window.xraySyncReads > reads", arg=reads, timeout=45_000)
+        expect(post).to_contain_text("sync-замер", timeout=45_000)
+        reads = page.evaluate("window.xraySyncReads")
+
+    page.keyboard.press("F1")
+    expect(panel).to_be_hidden()
+    preset.select_option("low")
+    wait_for_frames(page)
+    assert page.evaluate("window.xraySyncReads") == reads
+    assert errors == []

@@ -1,34 +1,20 @@
-import type { PassMetrics } from "@app/dto/pass-metrics";
 import type { QualityStep } from "@app/engine/quality-policy";
-import type { TimerReliability } from "@app/ports/frame-metrics";
 import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import type { DemoScreen } from "./demo-screen";
 
 const MATERIAL_LABELS = ["Камень", "Мох", "Кристалл", "Светящийся камень"];
 const COLORS = ["Оранжевый", "Циан", "Красный", "Фиолетовый"];
-const TIMER_LABELS: Record<TimerReliability, string> = {
-  unavailable: "GPU-таймеры недоступны",
-  unverified: "GPU-таймеры ещё не проверены",
-  unreliable: "GPU-таймеры ненадёжны по сравнению с sync-замером",
-  reliable: "GPU-таймеры проверены sync-замером",
-};
-
-function ms(value: number | null): string { return value === null ? "—" : value.toFixed(2); }
 
 export class SandboxHud {
   readonly panel = document.createElement("div");
   readonly preset = document.createElement("select");
   readonly format = document.createElement("select");
   readonly material = document.createElement("select");
-  readonly measure = document.createElement("button");
-  readonly xray = document.createElement("section");
   private readonly lowOption = new Option("Low", "low");
   private readonly stats = document.createElement("span");
   private readonly color = document.createElement("span");
   private readonly bounce = document.createElement("span");
   private readonly benchmark = document.createElement("section");
-  private readonly timing = document.createElement("pre");
-  private readonly syncStatus = document.createElement("span");
   private frames = 0;
   private previousTick = 0;
 
@@ -47,24 +33,9 @@ export class SandboxHud {
     }
     this.color.className = "light-color";
     this.stats.className = "render-stats";
-    const xrayButton = document.createElement("button");
-    xrayButton.textContent = "F1 Рентген";
-    xrayButton.setAttribute("aria-controls", "xray-timing");
-    xrayButton.setAttribute("aria-expanded", "false");
-    const toggle = () => {
-      this.xray.hidden = !this.xray.hidden;
-      xrayButton.setAttribute("aria-expanded", String(!this.xray.hidden));
-    };
-    xrayButton.addEventListener("click", toggle);
-    window.addEventListener("keydown", (event) => {
-      if (event.code !== "F1" && (event.code !== "KeyX" || document.activeElement !== screen.canvas)) return;
-      event.preventDefault();
-      if (!event.repeat) toggle();
-    });
     panel.append(this.label("Пресет", this.preset), this.label("Формат", this.format));
     if (sandbox && !benchmark) panel.append(this.label("Кисть", this.material), this.color, this.bounce);
-    panel.append(xrayButton);
-    if (sandbox || benchmark) panel.append(this.stats);
+    panel.append(this.stats);
     screen.controls.before(panel);
     screen.controls.textContent = "WASD / стрелки / СКМ — камера · ЛКМ — рисовать · ПКМ / Shift+ЛКМ — стереть · "
       + "1–4 — цвет · L / Alt+ЛКМ — поставить свет · C — убрать источники · B — отскок";
@@ -78,33 +49,10 @@ export class SandboxHud {
       warning.textContent = "Обнаружен программный рендеринг. Проверьте аппаратное ускорение в настройках браузера.";
       screen.controls.after(warning);
     }
-    this.xray.id = "xray-timing";
-    this.xray.hidden = true;
-    this.measure.textContent = "Замерить проходы (с синхронизацией)";
-    if (!sandbox && !benchmark) this.xray.append(this.stats);
-    this.xray.append(this.timing, this.measure, this.syncStatus);
-    screen.main.append(this.xray);
     this.benchmark.className = "bench-result";
     this.benchmark.hidden = true;
     screen.main.append(this.benchmark);
   }
-
-  showTimings(
-    reliability: TimerReliability, timing: PassMetrics, cpu: number | null,
-    p50: number | null, p95: number | null, p99: number | null,
-  ): void {
-    const lines = [
-      TIMER_LABELS[reliability],
-      `CPU p95 ${ms(cpu)} мс · приблизительно (CPU/интервал)`,
-      `Интервал кадров p50 / p95 / p99 ${ms(p50)} / ${ms(p95)} / ${ms(p99)} мс · приблизительно (CPU/интервал)`,
-    ];
-    for (const [pass, value] of Object.entries(timing.passesMs)) {
-      lines.push(value === null ? `${pass} · —` : `${pass} · ${ms(value)} мс · ${timing.source}`);
-    }
-    this.timing.textContent = lines.join("\n");
-  }
-
-  showSyncStatus(message: string): void { this.syncStatus.textContent = message; }
 
   setQuality(preset: LightingPreset, step: QualityStep): void {
     this.preset.value = preset;

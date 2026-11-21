@@ -1,3 +1,5 @@
+import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "../world/camera";
+
 export const LIGHTING_PRESETS = {
   high: { baseSpacing: 1, count: 6, jfaScale: 1, upperPeriod: 1 },
   medium: { baseSpacing: 4, count: 5, jfaScale: 1, upperPeriod: 1 },
@@ -26,6 +28,11 @@ export interface CascadeLevel {
 export class CascadeConfig {
   readonly levels: readonly CascadeLevel[];
   readonly capacity: number;
+
+  static forPreset(preset: LightingPreset): CascadeConfig {
+    const { baseSpacing, count } = LIGHTING_PRESETS[preset];
+    return new CascadeConfig(baseSpacing, count, LIGHTING_WIDTH, LIGHTING_HEIGHT);
+  }
 
   constructor(readonly baseSpacing: number, count: number, width: number, height: number) {
     const edge = Math.hypot(width, height) + 1;

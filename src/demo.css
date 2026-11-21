@@ -127,7 +127,6 @@ canvas[hidden] { display: none; }
   margin-inline: 0.5rem;
 }
 
-#xray-timing pre,
 .bench-result pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

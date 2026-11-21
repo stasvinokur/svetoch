@@ -22,6 +22,12 @@ export class PassGraph {
     }
   }
 
+  runBeforeLast(frame: RenderFrame): void {
+    for (let index = 0; index < this.passes.length - 1; index++) {
+      this.runPass(index, frame);
+    }
+  }
+
   runPass(index: number, frame: RenderFrame): void {
     const pass = this.passes[index];
     this.timing?.begin(pass.name);

@@ -1,0 +1,59 @@
+.xray-panel {
+  position: absolute;
+  z-index: 1;
+  inset: 0.625rem 0.625rem auto auto;
+  box-sizing: border-box;
+  width: min(23rem, calc(100% - 1.25rem));
+  max-height: calc(100% - 1.25rem);
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid #41667c;
+  border-radius: 0.4rem;
+  background: #101b28f5;
+  color: #e1edfa;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.xray-heading,
+.xray-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.xray-options[hidden] { display: none; }
+
+.xray-heading { justify-content: space-between; }
+.xray-heading h2 { margin: 0; font-size: 1rem; }
+.xray-options { margin-top: 0.5rem; }
+
+.xray-panel p { margin: 0.45rem 0; color: #b7cadb; }
+.xray-panel p:empty { display: none; }
+.xray-panel .xray-caption { color: #e1edfa; }
+
+.xray-panel button {
+  padding: 0.22rem 0.45rem;
+  border: 1px solid #466174;
+  border-radius: 0.25rem;
+  background: #172b3a;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.xray-panel button[aria-pressed="true"] {
+  border-color: #71bdc4;
+  background: #23424c;
+}
+
+.xray-panel button:disabled { opacity: 0.55; cursor: default; }
+
+.xray-panel table { width: 100%; border-collapse: collapse; text-align: left; }
+.xray-panel th,
+.xray-panel td { padding: 0.1rem 0.3rem 0.1rem 0; border-bottom: 1px solid #283a4b; }
+.xray-panel tbody th { font-weight: normal; }
+.xray-panel td:first-of-type { white-space: nowrap; }
+.xray-panel input { box-sizing: border-box; width: 100%; margin-top: 0.4rem; font: inherit; }

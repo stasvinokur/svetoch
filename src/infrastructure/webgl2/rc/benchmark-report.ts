@@ -10,6 +10,7 @@ export function describePasses(
   const passesMs: Record<string, number | null> = {};
   const names = sprites ? PASS_NAMES : BASE_PASS_NAMES;
   for (let i = 0; i < names.length; i++) {
+    if (!legacyReport && !sprites && names[i] === "P11 post") passesMs[SPRITE_PASS] = null;
     if (!legacyReport || names[i] !== SPRITE_PASS) passesMs[names[i]] = samples?.[i] ?? null;
   }
   return { source: sync ? "sync-замер" : gpu ? "GPU-замер" : null, passesMs };

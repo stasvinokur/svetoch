@@ -5,6 +5,7 @@ import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality } from "@app/engine/quality-calibration";
 import { initialQuality, parsePreset, presetStep, QUALITY_STEPS, qualityPolicy, type QualityStep } from "@app/engine/quality-policy";
 import type { RefreshInterval } from "@app/engine/refresh-interval";
+import { XRay } from "@app/engine/xray";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
 import { LoadZone, type LoadedZone } from "@app/game/load-zone";
 import { ZoneScene } from "@app/game/zone-scene";
@@ -34,6 +35,7 @@ import { DemoScreen } from "@ui/demo-screen";
 import type { PythonConsole } from "@ui/console/python-console";
 import { SandboxHud } from "@ui/sandbox-hud";
 import { ZoneHud } from "@ui/zone-hud";
+import { XRayPanel } from "@ui/xray/xray-panel";
 import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
 import zoneMaterials from "../assets/zones/zone1/material.png?url&no-inline";
 import palette from "../content/materials.json";
@@ -193,6 +195,7 @@ function startRadiance(
   const scheduler = new RafScheduler(metrics.observeRaf);
   const renderer = new RadianceRenderer(context, canvas, scene.world, zone?.materials ?? SANDBOX_MATERIALS,
     scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity, zone?.liquid);
+  const xrayState = new XRay(renderer);
   const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
   const zoneHud = game && !recording ? new ZoneHud(screen.stage) : null;
   if (game && !recording) consoleOpen = mountPythonConsole(screen, hud, game);
@@ -201,7 +204,6 @@ function startRadiance(
   let hasFrame = false;
   let prepared = legacySync;
   let published = false;
-  let syncPasses: Float64Array | null = null;
 
   const loop = new FrameOrchestrator(
     scheduler, new FixedStep(), renderer, frame, scene.simulate,
@@ -232,7 +234,8 @@ function startRadiance(
     renderer.resize(size.width, size.height);
     metrics.resetCadence();
     renderer.resetGpuSamples();
-    syncPasses = null;
+    renderer.resetSyncTimings();
+    xray.resetMeasurements();
   };
   const applyStep = (next: QualityStep, byte: boolean): boolean => {
     if (next === step && byte === forceByte) return true;
@@ -250,8 +253,10 @@ function startRadiance(
     scheduler.setPotatoCap(step === 4);
     resize();
     metrics.resetCadence();
-    syncPasses = null;
-    hud.showSyncStatus("");
+    renderer.resetSyncTimings();
+    xray.resetMeasurements();
+    xrayState.invalidateSync();
+    xray.syncPreset();
     return true;
   };
   const pixelsFor = (preset: LightingPreset, half = false) => {
@@ -291,6 +296,7 @@ function startRadiance(
     } catch (error) {
       console.warn(error);
     }
+    let syncPasses: Float64Array | null = null;
     if (!gpuPasses) {
       try { syncPasses = renderer.measurePasses(frame, 4); } catch (error) { console.warn(error); }
     }
@@ -329,6 +335,21 @@ function startRadiance(
     renderer.render(frame);
   };
 
+  const measureXRay = (): void => {
+    xrayState.markSyncAttempt();
+    loop.stop();
+    try {
+      renderer.measurePasses(frame, 4);
+      xray.showSyncStatus("Sync-замер завершён.");
+      renderer.render(frame);
+    } catch (error) {
+      xray.showSyncStatus("Не удалось выполнить sync-замер.");
+      console.warn(error);
+    } finally {
+      if (!bench?.completed) loop.start();
+    }
+  };
+
   const refresh = () => {
     if (document.hidden) return;
     if (active && hasFrame && !prepared) prepare();
@@ -349,15 +370,25 @@ function startRadiance(
         quality = { ...quality, overSince: null, underSince: null };
       }
     }
-    hud.measure.disabled = !active || !hasFrame || (legacyBenchmark !== null && !legacyBenchmark.complete)
-      || (recording && !published);
     hud.refresh(now, renderer.format, scene.selectedColor, scene.bounceEnabled);
     if (game && zoneHud) zoneHud.update(game.selectedColor, game.hint, game.progress.finished, game.time);
-    if (!hud.xray.hidden) {
-      hud.showTimings(renderer.timerReliability, describePasses(renderer.gpuPasses, syncPasses, game !== null),
-                      snapshot.cpuP95, snapshot.frameP50, snapshot.frameP95, snapshot.frameP99);
+    if (xray.isOpen) {
+      const canMeasure = active && hasFrame && (!legacyBenchmark || legacyBenchmark.complete) && (!recording || published);
+      if (canMeasure && xrayState.needsAutoSync) measureXRay();
+      xray.refresh(snapshot, canMeasure);
     }
   };
+
+  const xray = new XRayPanel(screen, hud.panel, xrayState,
+    { version: buildVersion, browser, renderer: rendererName },
+    () => {
+      if (active && hasFrame && bench?.completed) renderer.render(frame);
+      if (xray.isOpen) refresh();
+    },
+    () => {
+      measureXRay();
+      refresh();
+    });
 
   hud.setQuality(QUALITY_STEPS[step], step);
   hud.preset.addEventListener("change", () => {
@@ -378,21 +409,6 @@ function startRadiance(
     if (sandbox) sandbox.selectedMaterial = Number(hud.material.value);
     canvas.focus({ preventScroll: true });
   });
-  hud.measure.addEventListener("click", () => {
-    if (hud.measure.disabled) return;
-    loop.stop();
-    try {
-      syncPasses = renderer.measurePasses(frame, 4);
-      hud.showSyncStatus("");
-      renderer.render(frame);
-    } catch (error) {
-      hud.showSyncStatus("Не удалось выполнить sync-замер.");
-      console.warn(error);
-    } finally {
-      if (!bench?.completed) loop.start();
-    }
-    refresh();
-  });
   document.addEventListener("visibilitychange", () => {
     bench?.resetFrameTime();
     renderer.resetGpuSamples();
@@ -412,6 +428,11 @@ function startRadiance(
     const wasActive = active;
     active = state === "active";
     screen.onStateChange(state);
+    if (!active) {
+      renderer.resetSyncTimings();
+      xray.resetMeasurements();
+      xrayState.invalidateSync();
+    }
     if (legacyBenchmark) {
       legacyBenchmark.setAvailable(active);
     } else if (!active) {
@@ -419,7 +440,6 @@ function startRadiance(
       hasFrame = false;
       bench?.resetFrameTime();
       quality = { ...quality, overSince: null, underSince: null };
-      syncPasses = null;
     } else if (!wasActive) {
       if (!bench?.started && !hasFrame) prepared = false;
       if (!bench?.completed) loop.start();
