@@ -41,7 +41,8 @@ export class QualityCalibrator {
           i >= 0 && i < CALIBRATION_PRESETS.length; i += direction) {
           const preset = CALIBRATION_PRESETS[i];
           const pixels = this.pixels(preset);
-          const forecast = estimatePresetFrame(samples, preset, pixels);
+          const estimate = estimatePresetFrame(samples, preset, pixels);
+          const forecast = Number.isFinite(estimate) ? estimate : 0;
           if (lookingHigher && forecast > PROBE_LIMIT_MS) break;
           // Budget for configuring, warming up, and taking the additional samples.
           if (this.clock.now() + Math.max(50, forecast * 8) >= deadline || !this.configure(preset)) {
@@ -50,7 +51,10 @@ export class QualityCalibrator {
           }
           active = preset;
           const sample = this.measure(frame, preset, pixels, deadline, forecast, true);
-          if (!sample) break;
+          if (!sample) {
+            if (lookingHigher) break;
+            continue;
+          }
           samples[preset] = sample;
           const fits = sample.frameMs <= GPU_BUDGET_MS;
           if (fits !== lookingHigher) break;
@@ -59,7 +63,7 @@ export class QualityCalibrator {
         const chosen = choosePreset(samples);
         if (active === chosen || this.configure(chosen)) {
           active = chosen;
-          selected = chosen;
+          if (samples[chosen]) selected = chosen;
         }
       }
     }
@@ -77,7 +81,11 @@ export class QualityCalibrator {
     if (this.clock.now() + forecast >= deadline) return null;
     this.renderer.render(frame);
     if (this.clock.now() + forecast * (REPETITIONS + 1) >= deadline) return null;
-    const frameMs = this.renderer.measureBatch(frame, false, REPETITIONS);
+    let frameMs = this.renderer.measureBatch(frame, false, REPETITIONS);
+    if (!(frameMs > 0 && Number.isFinite(frameMs))
+        && this.clock.now() + forecast * (2 * REPETITIONS + 1) < deadline) {
+      frameMs = this.renderer.measureBatch(frame, false, 2 * REPETITIONS);
+    }
     if (!(frameMs > 0) || !Number.isFinite(frameMs)) return null;
     const rc = measureRc && this.clock.now() + frameMs * (REPETITIONS + 1) < deadline
       ? this.renderer.measureBatch(frame, true, REPETITIONS) : null;

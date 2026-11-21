@@ -47,16 +47,18 @@ function atlasData(): Uint8Array {
 }
 
 export class RcSprites {
-  private readonly program;
   private readonly atlas;
   private readonly instances: WebGLBuffer;
   private readonly vao: WebGLVertexArrayObject;
   private readonly data: Float32Array;
 
-  constructor(private readonly gl: WebGL2RenderingContext, resources: RcResources, capacity: number) {
-    this.program = resources.program("sprites", spriteFragment, [
+  static program(resources: RcResources) {
+    return resources.program("sprites", spriteFragment, [
       "uAtlas", "uDirections0", "uDirections1", "uDirections2", "uSpacing", "uProbePhase", "uZone",
     ], spriteVertex);
+  }
+
+  constructor(private readonly gl: WebGL2RenderingContext, resources: RcResources, capacity: number) {
     this.atlas = resources.texture(WIDTH, HEIGHT * HERO.length, gl.RGBA8);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WIDTH, HEIGHT * HERO.length, gl.RGBA, gl.UNSIGNED_BYTE, atlasData());
     this.data = new Float32Array(capacity * STRIDE);
@@ -75,7 +77,7 @@ export class RcSprites {
   }
 
   draw(
-    frame: RenderFrame, target: RcTarget, directions: readonly WebGLTexture[],
+    shader: ReturnType<typeof RcSprites.program>, frame: RenderFrame, target: RcTarget, directions: readonly WebGLTexture[],
     spacing: number, phaseX: number, phaseY: number, restoreVao: WebGLVertexArrayObject,
   ): void {
     const count = Math.min(frame.spriteCount, this.data.length / STRIDE);
@@ -93,7 +95,7 @@ export class RcSprites {
       this.data[at++] = frame.spriteFlags[i];
     }
     const gl = this.gl;
-    const { program, uniform: u } = this.program;
+    const { program, uniform: u } = shader;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, target.width, target.height);
     gl.useProgram(program);

@@ -1,10 +1,12 @@
 import { InputAction } from "@app/dto/input-state";
 import { RenderFrame } from "@app/dto/render-frame";
+import { AdaptiveQuality } from "@app/engine/adaptive-quality";
 import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
 import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
+import { GameSession, type SessionEvent } from "@app/engine/game-session";
 import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality, type CalibrationSamples } from "@app/engine/quality-calibration";
-import { initialQuality, parsePreset, presetStep, QUALITY_STEPS, qualityPolicy, type QualityStep } from "@app/engine/quality-policy";
+import { parsePreset, presetStep, QUALITY_STEPS, type QualityStep } from "@app/engine/quality-policy";
 import type { RefreshInterval } from "@app/engine/refresh-interval";
 import { XRay } from "@app/engine/xray";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
@@ -14,13 +16,14 @@ import { ZoneNavigation, type PlayableZone } from "@app/game/zone-navigation";
 import { ZoneScene } from "@app/game/zone-scene";
 import { MAX_EXTRA_LIGHTS, SandboxScene } from "@app/game/sandbox-scene";
 import type { AudioOutput } from "@app/ports/audio-output";
+import type { RendererState } from "@app/ports/renderer";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { FixedStep } from "@domain/engine/sim/fixed-step";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
 import { formatVersion } from "@domain/game/version";
 import { BLOCK_SIZE } from "@domain/game/zone";
 import { BrowserZoneAssets } from "@infra/browser/browser-zone-assets";
-import { BenchmarkRun } from "@infra/browser/benchmark-run";
+import { benchmarkBuildId, BenchmarkRun } from "@infra/browser/benchmark-run";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
 import { canvasResolution } from "@infra/browser/canvas-resolution";
 import { GestureAudioOutput } from "@infra/browser/gesture-audio-output";
@@ -29,10 +32,9 @@ import { PerformanceClock } from "@infra/browser/performance-clock";
 import { QualityCache } from "@infra/browser/quality-cache";
 import { RafScheduler } from "@infra/browser/raf-scheduler";
 import { SandboxPointerInput } from "@infra/browser/sandbox-pointer-input";
-import { SPRITE_PASS } from "@infra/webgl2/gpu-pass-timer";
 import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer, type RadianceScene } from "@infra/webgl2/radiance-renderer";
-import { describePasses, measureSyncSummary } from "@infra/webgl2/rc/benchmark-report";
+import { measureBenchmarkGpu } from "@infra/webgl2/rc/benchmark-report";
 import { QualityCalibrator } from "@infra/webgl2/rc/quality-calibrator";
 import { SyncBenchmark } from "@infra/webgl2/rc/sync-benchmark";
 import { WebglRenderer } from "@infra/webgl2/webgl-renderer";
@@ -74,8 +76,6 @@ function renderScene(scene: ZoneScene | SandboxScene, readPlayerLight: boolean):
   };
 }
 
-const QUALITY_RESUME_DELAY_MS = 2500;
-
 function readInteger(params: URLSearchParams, key: string, fallback: number, min: number, max: number): number {
   const raw = params.get(key);
   if (raw === null || !/^\d+$/.test(raw)) return fallback;
@@ -102,7 +102,7 @@ declare global {
 
 const build = window.__SVETOCH_BUILD__;
 const buildVersion = build?.version ?? version;
-const buildId = build ? `${build.commit}:${build.entry}` : import.meta.url;
+const buildId = benchmarkBuildId(buildVersion, build);
 
 function startCore(screen: DemoScreen, context: GlContext): void {
   const { canvas } = screen;
@@ -116,7 +116,10 @@ function startCore(screen: DemoScreen, context: GlContext): void {
   new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame).start();
 }
 
-function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, getGame: () => ZoneScene, available: () => boolean) {
+function mountPythonConsole(
+  screen: DemoScreen, hud: HTMLElement, getGame: () => ZoneScene,
+  available: () => boolean, onOpenChange: (open: boolean) => void,
+) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = "~ Python";
@@ -131,6 +134,7 @@ function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, getGame: () =>
 
   const show = (next: boolean): void => {
     open = next;
+    onOpenChange(open);
     button.setAttribute("aria-expanded", String(open));
     panel?.show(open);
     if (!open) {
@@ -203,8 +207,9 @@ function startRadiance(
   const legacySync = !zone && benchMode === "sync";
   const forced = fixedBenchmark ?? parsePreset(params.get("q")) ?? parsePreset(params.get("preset"));
   const cached = forced || legacySync ? null : cache.read();
-  let auto = forced === null && !legacySync;
-  let selectAtStartup = auto && cached === null;
+  const useAuto = forced === null && !legacySync;
+  session.handle(useAuto ? "quality-auto" : "quality-fixed");
+  let selectAtStartup = useAuto && cached === null;
   let step = presetStep(forced ?? cached ?? (legacySync ? "medium" : guess.preset));
   let forceByte = params.get("fmt") === "8";
   const seed = recording ? 20261121 : readInteger(params, "seed", 20261121, 0, 0xffffffff);
@@ -212,9 +217,9 @@ function startRadiance(
   const requestedSeconds = readInteger(params, "seconds", 60, 1, 60);
   const seconds = zone ? requestedSeconds : Math.max(4, requestedSeconds);
   let consolePanel: ReturnType<typeof mountPythonConsole> | undefined;
-  const overlaysAvailable = (): boolean => !title?.visible && !menu?.isOpen && !navigation.loading;
+  const overlaysAvailable = (): boolean => session.overlaysAvailable;
   const input = zone && !recording ? new KeyboardPointerInput(canvas,
-    () => !overlaysAvailable() || (consolePanel?.isOpen() ?? false)) : null;
+    () => !session.gameInput) : null;
   let game = zone ? new ZoneScene(zone, player, input, seed, recording ? seconds : 0) : null;
   const sandbox = game ? null
     : new SandboxScene(recording ? null : new SandboxPointerInput(canvas), seed, extraLights, recording);
@@ -244,6 +249,8 @@ function startRadiance(
   const scheduler = new RafScheduler(metrics.observeRaf);
   const renderer = new RadianceRenderer(context, canvas, renderScene(scene, game !== null && !recording),
     QUALITY_STEPS[step], forceByte, metrics);
+  step = presetStep(renderer.lightingPreset);
+  forceByte = renderer.forcedByte;
   if (game) game.probe = renderer;
   const xrayState = new XRay(renderer);
   const navigation = new ZoneNavigation(loadPlayableZone, activateZone);
@@ -253,30 +260,21 @@ function startRadiance(
   if (game) zoneHud?.setZone(game.zone.definition.id);
   const hints = menu ? new ZoneHints(screen.stage) : null;
   const zoneAudio = game && audio ? new ZoneAudio(audio, renderer, game.zone.definition.id, seed) : null;
-  const syncAudioPause = (): void => {
-    if (document.hidden || menu?.isOpen || navigation.loading) audio?.pause();
-    else audio?.resume();
-  };
   if (game && zoneAudio && audio) {
     game.audio = zoneAudio;
-    if (!title) {
-      window.addEventListener("keydown", (event) => {
-        if (event.isTrusted && !event.repeat && !event.isComposing && document.activeElement === canvas) audio.start();
-      }, true);
-      canvas.addEventListener("pointerdown", (event) => {
-        if (event.isTrusted && event.button === 0 && event.pointerType === "mouse") audio.start();
-      });
-      canvas.addEventListener("click", (event) => {
-        if (event.isTrusted) audio.start();
-      });
-    }
-    document.addEventListener("visibilitychange", syncAudioPause);
-    syncAudioPause();
+    window.addEventListener("keydown", (event) => {
+      if (event.isTrusted && !event.repeat && !event.isComposing && document.activeElement === canvas) audio.start();
+    }, true);
+    canvas.addEventListener("pointerdown", (event) => {
+      if (event.isTrusted && event.button === 0 && event.pointerType === "mouse") audio.start();
+    });
+    canvas.addEventListener("click", (event) => {
+      if (event.isTrusted) audio.start();
+    });
   }
-  let quality = initialQuality(step, clock.now());
-  let qualityReadyAt = 0;
+  const quality = new AdaptiveQuality(step, clock.now());
+  if (game && !recording) quality.startWindow(clock.now());
   let calibrationSamples: CalibrationSamples = {};
-  let active = false;
   let hasFrame = false;
   let prepared = legacySync;
   let published = false;
@@ -287,7 +285,9 @@ function startRadiance(
       if (bench.buildFrame(destination, time)) renderer.resetGpuSamples();
     } : (destination, alpha) => scene.buildFrame(destination, alpha),
     () => {
+      if (!session.render) return;
       hasFrame = true;
+      if (game?.progress.finished && !session.zoneFinished) updateSession("zone-finished");
       hud.countFrame();
       hints?.position(frame);
       if (bench) {
@@ -297,13 +297,25 @@ function startRadiance(
     },
     { clock, metrics },
   );
-  loop.setSimulationPaused(title?.visible ?? false);
+  loop.setSimulationPaused(!session.simulation);
 
   function resetQualityAfterPause(): void {
     metrics.resetCadence();
     renderer.resetGpuSamples();
-    quality = { ...quality, overSince: null, underSince: null };
-    qualityReadyAt = clock.now() + QUALITY_RESUME_DELAY_MS;
+    quality.startWindow(clock.now());
+    xray.resetMeasurements();
+  }
+
+  function updateSession(event: SessionEvent): void {
+    const freshWindow = session.handle(event);
+    syncSessionAudio();
+    loop.setSimulationPaused(!session.simulation);
+    if (freshWindow) resetQualityAfterPause();
+  }
+
+  function syncLoop(): void {
+    if (session.render && !bench?.completed) loop.start();
+    else loop.stop();
   }
 
   function updateGameHud(): void {
@@ -338,14 +350,19 @@ function startRadiance(
       console.warn(error);
       return false;
     }
+    adoptQuality(next, byte);
+    return true;
+  };
+  function adoptQuality(next: QualityStep, byte: boolean): void {
     if (next !== step) bench?.recordChange(next);
     if (byte !== forceByte) {
       calibrationSamples = {};
-      if (auto && !bench?.completed) prepared = false;
+      if (session.autoQuality && !bench?.completed) prepared = false;
     }
     step = next;
     forceByte = byte;
-    hud.setQuality(QUALITY_STEPS[step], step, auto);
+    hud.format.value = byte ? "8" : "auto";
+    hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
     scheduler.setPotatoCap(step === 4);
     resize();
     metrics.resetCadence();
@@ -353,8 +370,8 @@ function startRadiance(
     xray.resetMeasurements();
     xrayState.invalidateSync();
     xray.syncPreset();
-    return true;
-  };
+  }
+  const applyAdaptiveStep = (next: QualityStep): boolean => applyStep(next, forceByte);
   const pixelsFor = (preset: LightingPreset, half = false) => {
     const target = canvasResolution(width, height, recording ? 1 : window.devicePixelRatio, preset, half);
     return target.width * target.height;
@@ -363,7 +380,7 @@ function startRadiance(
 
   const prepare = () => {
     try {
-      if (auto || renderer.timerReliability === "unverified") {
+      if (session.autoQuality || renderer.timerReliability === "unverified") {
         loop.stop();
         const result = calibrator.run(frame, QUALITY_STEPS[step], canvas.width * canvas.height, selectAtStartup);
         calibrationSamples = { ...calibrationSamples, ...result.samples };
@@ -374,37 +391,17 @@ function startRadiance(
     } finally {
       selectAtStartup = false;
       prepared = true;
-      quality = initialQuality(step, clock.now());
+      quality.reset(step, clock.now());
       if (bench && !bench.started) bench.start(step);
       bench?.resetFrameTime();
-      loop.start();
+      syncLoop();
     }
   };
 
   const publish = (run: BenchmarkRun, refreshInterval: RefreshInterval) => {
-    renderer.pollTimers();
-    const reliability = renderer.timerReliability;
-    const gpuPasses = renderer.gpuPasses;
-    let sync: { source: "sync-замер"; rcMs: number | null; frameMs: number | null } = {
-      source: "sync-замер", rcMs: null, frameMs: null,
-    };
-    try {
-      sync = measureSyncSummary(renderer, frame);
-    } catch (error) {
-      console.warn(error);
-    }
-    let syncPasses: Float64Array | null = null;
-    if (!gpuPasses) {
-      try { syncPasses = renderer.measurePasses(frame, 4); } catch (error) { console.warn(error); }
-    }
-    let spritePassMs: number | null = null;
-    if (game) {
-      try { spritePassMs = renderer.measureSpritePass(frame, 16); } catch (error) { console.warn(error); }
-    }
     const report = {
       ...run.summarize(refreshInterval),
-      gpu: { reliability, ...describePasses(gpuPasses, syncPasses, game !== null, true) },
-      sync,
+      ...measureBenchmarkGpu(renderer, frame, game !== null),
       browser,
       renderer: rendererName,
       mode: benchMode,
@@ -419,10 +416,7 @@ function startRadiance(
         lights: frame.emitterCount,
         lightsScope: "finalLightingRegion",
       } : { seed, lights: frame.emitterCount },
-      ...(game ? {
-        tour: run.summarizeTour(game.zone.definition.id, game.tourProgress),
-        spritePass: { name: SPRITE_PASS, source: "sync-замер", ms: spritePassMs },
-      } : {}),
+      ...(game ? { tour: run.summarizeTour(game.zone.definition.id, game.tourProgress) } : {}),
       buildVersion,
       buildId,
     };
@@ -443,42 +437,35 @@ function startRadiance(
       xray.showSyncStatus("Не удалось выполнить sync-замер.");
       console.warn(error);
     } finally {
-      if (!bench?.completed) loop.start();
+      syncLoop();
     }
   };
 
   const refresh = () => {
-    if (document.hidden) return;
-    if (active && hasFrame && !prepared) prepare();
-    if (active && hasFrame && prepared && title?.visible && title.requested) {
+    if (!session.tabVisible) return;
+    if (session.calibration && hasFrame && !prepared) prepare();
+    if (session.render && hasFrame && prepared && title && session.awaitingStart) {
       title.dismiss();
-      loop.setSimulationPaused(false);
-      resetQualityAfterPause();
+      updateSession("title-dismissed");
       canvas.focus({ preventScroll: true });
     }
     const now = clock.now();
-    const liveCadence = !loop.isSimulationPaused && !game?.progress.finished && now >= qualityReadyAt;
-    const publishBenchmark = active && bench?.completed && !published;
-    const snapshot = liveCadence || publishBenchmark || xray.isOpen
+    const publishBenchmark = session.render && bench?.completed && !published;
+    const snapshot = session.render || xray.isOpen
       ? metrics.snapshot(now, renderer.timerReliability === "reliable") : null;
     if (publishBenchmark && snapshot) publish(bench, snapshot.refreshInterval);
-    if (active && auto && prepared && !bench?.completed && liveCadence && snapshot) {
-      if (snapshot.frameP95 !== null) {
-        const higher = Math.max(0, step - 1) as QualityStep;
-        const next = qualityPolicy(quality, snapshot, now, {
-          pixels: canvas.width * canvas.height,
-          nextPixels: pixelsFor(QUALITY_STEPS[higher], higher === 3),
-          samples: calibrationSamples,
-        });
-        quality = next.step === step || applyStep(next.step, forceByte) ? next : initialQuality(step, now);
-      } else if (quality.overSince !== null || quality.underSince !== null) {
-        quality = { ...quality, overSince: null, underSince: null };
-      }
+    if (prepared && !bench?.completed && session.quality && snapshot) {
+      const higher = Math.max(0, step - 1) as QualityStep;
+      quality.observe(snapshot, now, {
+        pixels: canvas.width * canvas.height,
+        nextPixels: pixelsFor(QUALITY_STEPS[higher], higher === 3),
+        samples: calibrationSamples,
+      }, applyAdaptiveStep);
     }
     hud.refresh(now, renderer.format, scene.selectedColor, scene.bounceEnabled);
     updateGameHud();
     if (xray.isOpen && snapshot) {
-      const canMeasure = active && hasFrame && (!legacyBenchmark || legacyBenchmark.complete) && (!recording || published);
+      const canMeasure = session.render && hasFrame && (!legacyBenchmark || legacyBenchmark.complete) && (!recording || published);
       if (canMeasure && xrayState.needsAutoSync) measureXRay();
       xray.refresh(snapshot, canMeasure);
     }
@@ -487,7 +474,8 @@ function startRadiance(
   const xray = new XRayPanel(screen, zoneHud?.panel ?? hud.panel, xrayState,
     { version: buildVersion, browser, renderer: rendererName },
     () => {
-      if (active && hasFrame && bench?.completed) renderer.render(frame);
+      updateSession(xray.isOpen ? "xray-opened" : "xray-closed");
+      if (session.render && hasFrame && bench?.completed) renderer.render(frame);
       if (xray.isOpen) refresh();
     },
     () => {
@@ -498,9 +486,7 @@ function startRadiance(
   function setMenuOpen(open: boolean): void {
     if (!menu) return;
     menu.show(open);
-    loop.setSimulationPaused(open || navigation.loading);
-    if (!open) resetQualityAfterPause();
-    syncAudioPause();
+    updateSession(open ? "menu-opened" : "menu-closed");
     if (open) menu.mute.checked = zoneAudio?.isMuted ?? false;
     else canvas.focus({ preventScroll: true });
     updateGameHud();
@@ -510,6 +496,7 @@ function startRadiance(
     if (!game || navigation.loading) return;
     consolePanel?.reset();
     game.restart();
+    updateSession("zone-started");
     renderer.resetLightingHistory();
     setMenuOpen(false);
   }
@@ -519,6 +506,7 @@ function startRadiance(
     const nextFrame = new RenderFrame(next.spriteCapacity, next.emitterCapacity, next.crystals.entities.length);
     renderer.replaceScene(renderScene(next, true));
     scene = game = next;
+    updateSession("zone-started");
     frame = nextFrame;
     loop.setFrame(frame);
     game.probe = renderer;
@@ -538,17 +526,18 @@ function startRadiance(
       restartZone();
       return;
     }
+    updateSession("zone-loading");
     const transition = navigation.open(id);
     consolePanel?.close();
     xray.close();
-    loop.setSimulationPaused(true);
-    syncAudioPause();
     screen.controls.textContent = "Загрузка зоны…";
     void transition.then((changed) => {
       if (!changed) return;
+      updateSession("zone-load-ended");
       screen.controls.textContent = "";
       setMenuOpen(false);
     }).catch((error) => {
+      updateSession("zone-load-ended");
       console.error(error);
       screen.controls.textContent = "Не удалось загрузить зону.";
       setMenuOpen(menu?.isOpen ?? false);
@@ -563,7 +552,8 @@ function startRadiance(
   }
 
   if (game && zoneHud && menu) {
-    consolePanel = mountPythonConsole(screen, zoneHud.panel, () => game!, overlaysAvailable);
+    consolePanel = mountPythonConsole(screen, zoneHud.panel, () => game!, overlaysAvailable,
+      (open) => updateSession(open ? "console-opened" : "console-closed"));
     menu.mountToggle(zoneHud.panel);
     zoneHud.addSeparators();
     menu.mute.addEventListener("change", () => zoneAudio?.setMuted(menu.mute.checked));
@@ -583,17 +573,19 @@ function startRadiance(
     }, true);
   }
 
-  hud.setQuality(QUALITY_STEPS[step], step, auto);
+  hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
   hud.preset.addEventListener("change", () => {
     const next = parsePreset(hud.preset.value);
-    if (menu && hud.preset.value === "auto" && !auto) {
-      auto = selectAtStartup = true;
+    if (menu && hud.preset.value === "auto" && !session.autoQuality) {
+      updateSession("quality-auto");
+      selectAtStartup = true;
       prepared = false;
     } else if (next && applyStep(presetStep(next), forceByte)) {
-      auto = selectAtStartup = false;
+      updateSession("quality-fixed");
+      selectAtStartup = false;
       legacyBenchmark?.restart();
     }
-    hud.setQuality(QUALITY_STEPS[step], step, auto);
+    hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
     if (!menu?.isOpen) canvas.focus({ preventScroll: true });
   });
   hud.format.addEventListener("change", () => {
@@ -606,12 +598,12 @@ function startRadiance(
     canvas.focus({ preventScroll: true });
   });
   document.addEventListener("visibilitychange", () => {
+    updateSession(document.hidden ? "tab-hidden" : "tab-visible");
     bench?.resetFrameTime();
-    if (game && !recording && !document.hidden) resetQualityAfterPause();
-    else {
-      renderer.resetGpuSamples();
-      quality = { ...quality, overSince: null, underSince: null };
-    }
+    renderer.resetGpuSamples();
+    metrics.resetCadence();
+    if (legacyBenchmark) legacyBenchmark.setAvailable(session.render);
+    else syncLoop();
   });
   if (!recording) {
     new ResizeObserver(([entry]) => {
@@ -624,28 +616,33 @@ function startRadiance(
   resize();
   scheduler.setPotatoCap(step === 4);
   renderer.onStateChange((state) => {
-    const wasActive = active;
-    active = state === "active";
-    if (state === "failed") title?.dismiss();
+    updateSession(rendererEvent(state, context.failureSource));
+    if (state === "failed") {
+      title?.dismiss();
+      updateSession("title-dismissed");
+    }
     screen.onStateChange(state);
-    if (!active) {
+    if (state === "failed") showRenderRetry(screen, () => {
+      context.retry();
+      if (context.canRender && !menu?.isOpen && !consolePanel?.isOpen()) canvas.focus({ preventScroll: true });
+    });
+    if (state !== "active") {
       renderer.resetSyncTimings();
       xray.resetMeasurements();
       xrayState.invalidateSync();
-    }
-    if (legacyBenchmark) {
-      legacyBenchmark.setAvailable(active);
-    } else if (!active) {
-      loop.stop();
       hasFrame = false;
       bench?.resetFrameTime();
-      quality = { ...quality, overSince: null, underSince: null };
-    } else if (!wasActive) {
-      if (game && !recording) resetQualityAfterPause();
-      if (!bench?.started && !hasFrame) prepared = false;
-      if (!bench?.completed) loop.start();
-      else renderer.render(frame);
+    } else {
+      const restored = renderer.lightingPreset !== QUALITY_STEPS[step] || renderer.forcedByte !== forceByte;
+      if (restored) {
+        adoptQuality(presetStep(renderer.lightingPreset), renderer.forcedByte);
+        quality.reset(step, clock.now());
+      }
+      if (!legacySync && !bench?.started && !hasFrame) prepared = false;
     }
+    if (legacyBenchmark) legacyBenchmark.setAvailable(session.render);
+    else syncLoop();
+    if (session.render && bench?.completed) renderer.render(frame);
     refresh();
   });
   window.setInterval(refresh, 250);
@@ -664,11 +661,54 @@ const audio = hasZone && benchMode !== "auto" && parsePreset(benchMode) === null
     return new BrowserAudioOutput(context, players);
   }) : null;
 audio?.setTrack(params.get("music") === "dawn" ? "dawn" : "cave");
+const session = new GameSession();
+if (document.hidden) session.handle("tab-hidden");
 const title = audio && !params.has("bench") && params.get("lose") !== "1" && params.get("skipintro") !== "1"
-  ? new TitleScreen(screen, formatVersion(buildVersion), () => audio.start()) : null;
+  ? new TitleScreen(screen, formatVersion(buildVersion), () => {
+    session.handle("start-requested");
+    syncSessionAudio();
+    audio.start(true);
+  }) : null;
+if (title) session.handle("title-shown");
+let audioAllowed = true;
+function syncSessionAudio(): void {
+  if (audioAllowed === session.sound) return;
+  audioAllowed = session.sound;
+  if (audioAllowed) audio?.resume();
+  else audio?.pause();
+}
+syncSessionAudio();
+
+function rendererEvent(state: RendererState, failure: GlContext["failureSource"]): SessionEvent {
+  if (state === "active") return "context-restored";
+  if (state === "suspended") return "context-lost";
+  return failure === "restore" ? "context-failed" : "render-failed";
+}
+
+function showRenderRetry(screen: DemoScreen, retryRender: () => void): void {
+  screen.showError("Не удалось запустить рендер WebGL 2. ");
+  const status = screen.stage.querySelector<HTMLElement>('[role="status"]')!;
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "Повторить";
+  retry.addEventListener("click", retryRender);
+  status.style.zIndex = "3";
+  status.append(retry);
+  retry.focus({ preventScroll: true });
+}
 
 async function start(context: GlContext): Promise<void> {
   let loadingZone = hasZone;
+  const onVisibility = (): void => {
+    session.handle(document.hidden ? "tab-hidden" : "tab-visible");
+    syncSessionAudio();
+  };
+  onVisibility();
+  document.addEventListener("visibilitychange", onVisibility);
+  const disconnect = context.onStateChange((state) => {
+    session.handle(rendererEvent(state, context.failureSource));
+    syncSessionAudio();
+  });
   try {
     const zone = loadingZone
       ? await loadPlayableZone(params.get("zone") === "zone2" ? "zone2" : "zone1")
@@ -676,14 +716,18 @@ async function start(context: GlContext): Promise<void> {
     loadingZone = false;
     if (core) startCore(screen, context);
     else startRadiance(screen, context, params, zone, audio, title);
-    if (!title?.visible) screen.canvas.focus({ preventScroll: true });
+    if (!title?.visible && context.canRender) screen.canvas.focus({ preventScroll: true });
     if (params.get("lose") === "1") context.debugLoseContext();
   } catch (error) {
     title?.dismiss();
     audio?.pause();
     context.resources.destroy();
     console.error(error);
-    screen.showError(loadingZone ? "Не удалось загрузить пещеру." : "Не удалось запустить WebGL 2.");
+    if (loadingZone) screen.showError("Не удалось загрузить пещеру.");
+    else showRenderRetry(screen, () => window.location.reload());
+  } finally {
+    disconnect();
+    document.removeEventListener("visibilitychange", onVisibility);
   }
 }
 

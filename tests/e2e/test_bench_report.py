@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -19,6 +21,14 @@ def test_auto_benchmark_publishes_report(demo_url):
         assert report["durationSeconds"] == 5
         assert report["warmupSeconds"] == 3
         assert report["sampleCount"] > 0
+        assert report["measuredSeconds"] > 0
+        assert report["fps"] == pytest.approx(report["sampleCount"] / report["measuredSeconds"])
+        timely = report["onTimeFrameShareTarget60"]
+        assert 0 <= timely["value"] <= 1
+        assert timely["source"].startswith("приблизительно")
+        assert timely["targetFrameIntervalMs"] == 16.7
+        assert timely["jitterToleranceMs"] == 0.5
+        assert timely["thresholdMs"] == 17.2
         intervals = report["frameIntervalMs"]
         assert 0 < intervals["p50"] <= intervals["p95"] <= intervals["p99"]
         assert intervals["source"].startswith("приблизительно")
@@ -42,6 +52,7 @@ def test_auto_benchmark_publishes_report(demo_url):
         assert report["sync"]["frameMs"] > 0
         for key in ("browser", "renderer", "buildVersion", "buildId"):
             assert report[key]
+        assert report["buildId"] == f"dev:{report['buildVersion']}"
         for key in ("preset", "initialPreset"):
             assert report[key] in {"high", "medium", "low", "potato"}
         assert isinstance(report["changes"], list)

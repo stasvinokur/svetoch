@@ -28,3 +28,30 @@ export function measureSyncSummary(renderer: RadianceRenderer, frame: RenderFram
   }
   return { source: "sync-замер" as const, rcMs: rc.sort()[1], frameMs: full.sort()[1] };
 }
+
+export function measureBenchmarkGpu(renderer: RadianceRenderer, frame: RenderFrame, sprites: boolean) {
+  renderer.pollTimers();
+  const reliability = renderer.timerReliability;
+  const livePasses = renderer.gpuPasses;
+  let sync: { source: "sync-замер"; rcMs: number | null; frameMs: number | null } = {
+    source: "sync-замер", rcMs: null, frameMs: null,
+  };
+  try {
+    sync = measureSyncSummary(renderer, frame);
+  } catch (error) {
+    console.warn(error);
+  }
+  let syncPasses: Float64Array | null = null;
+  if (!livePasses) {
+    try { syncPasses = renderer.measurePasses(frame, 4); } catch (error) { console.warn(error); }
+  }
+  let spritePassMs: number | null = null;
+  if (sprites) {
+    try { spritePassMs = renderer.measureSpritePass(frame, 16); } catch (error) { console.warn(error); }
+  }
+  return {
+    gpu: { reliability, ...describePasses(livePasses, syncPasses, sprites, true) },
+    sync,
+    ...(sprites ? { spritePass: { name: SPRITE_PASS, source: "sync-замер", ms: spritePassMs } } : {}),
+  };
+}

@@ -18,6 +18,7 @@ function primePlayer(): HTMLAudioElement {
 export class GestureAudioOutput implements AudioOutput {
   private output?: AudioOutput;
   private pending?: AudioCues;
+  private loadingContext?: AudioContext;
   private track: MusicTrack = "cave";
   private mood?: AudioMood;
   private muted = false;
@@ -26,10 +27,10 @@ export class GestureAudioOutput implements AudioOutput {
 
   constructor(private readonly load: LoadAudio) {}
 
-  start(): void {
-    if (this.paused) return;
+  start(primeWhilePaused = false): void {
+    if (this.paused && !primeWhilePaused) return;
     if (this.output) {
-      this.output.start();
+      if (!this.paused) this.output.start();
       return;
     }
     if (this.pending || typeof AudioContext === "undefined") return;
@@ -38,8 +39,11 @@ export class GestureAudioOutput implements AudioOutput {
     try { context = new AudioContext(); } catch { return; }
     void context.resume().catch(ignoreRejection);
     const players = [primePlayer(), primePlayer()] as const;
+    this.loadingContext = context;
+    if (this.paused) void context.suspend().catch(ignoreRejection);
     this.pending = new AudioCues(32, FLARE_LIMIT, CRYSTAL_VOICES);
     void this.load(context, players).then((output) => {
+      this.loadingContext = undefined;
       this.output = output;
       output.setTrack(this.track);
       if (this.mood) output.setMood(this.mood);
@@ -50,6 +54,7 @@ export class GestureAudioOutput implements AudioOutput {
     }).catch(() => {
       this.output = undefined;
       this.pending = undefined;
+      this.loadingContext = undefined;
       void context.close().catch(ignoreRejection);
     });
   }
@@ -98,11 +103,13 @@ export class GestureAudioOutput implements AudioOutput {
       this.pending.crystalId.fill(-1);
       this.pending.crystalLevel.fill(0);
     }
+    void this.loadingContext?.suspend().catch(ignoreRejection);
     this.output?.pause();
   }
 
   resume(): void {
     this.paused = false;
+    void this.loadingContext?.resume().catch(ignoreRejection);
     if (!this.output) return;
     this.output.resume();
     if (this.pending) this.startLoaded(this.output);

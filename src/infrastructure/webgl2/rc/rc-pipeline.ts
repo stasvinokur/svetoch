@@ -2,8 +2,6 @@ import type { RenderFrame } from "@app/dto/render-frame";
 import type { DebugSelection } from "@app/ports/renderer-debug";
 import { type CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
-import type { Material } from "@domain/engine/world/material";
-import type { PixelWorld } from "@domain/engine/world/pixel-world";
 import { BASE_PASS_NAMES, type GpuPassTimer, PASS_NAMES, SPRITE_PASS } from "../gpu-pass-timer";
 import { PassGraph } from "../pass-graph";
 import type { ResourceRegistry } from "../resource-registry";
@@ -21,6 +19,7 @@ import traceFragment from "../shaders/rc/trace.frag.glsl?raw";
 import { RcDebugViews } from "./rc-debug-views";
 import probeFragment from "../shaders/rc/probe.frag.glsl?raw";
 import { PLAYER_PROBE_PIXELS, playerProbeStart, ProbeReadback } from "./probe-readback";
+import type { RcSceneResources } from "./rc-scene-resources";
 import { RcSprites } from "./rc-sprites";
 import { RcResources, type RcProgram, type RcTarget } from "./rc-resources";
 
@@ -42,8 +41,6 @@ export class RcPipeline {
   private readonly programs;
   private readonly resources: RcResources;
   private debugViews: RcDebugViews | null = null;
-  private readonly worldTexture;
-  private readonly palette;
   private readonly albedo;
   private readonly geometry;
   private readonly emission;
@@ -53,15 +50,11 @@ export class RcPipeline {
   private readonly seedB;
   private readonly distance;
   private readonly lighting;
-  private readonly sprites: RcSprites | null;
+  private readonly spriteProgram: ReturnType<typeof RcSprites.program> | null;
   private readonly directions: readonly WebGLTexture[];
   private readonly cascades: readonly CascadeTargets[];
   private readonly upperStart: number;
   private readonly upperPeriod: number;
-  private readonly vao;
-  private readonly lightVao;
-  private readonly lightBuffer;
-  private readonly lightData: Float32Array;
   private readonly sync;
   private readonly probeStrip;
   private previous: RcTarget;
@@ -80,15 +73,12 @@ export class RcPipeline {
   constructor(
     private readonly gl: WebGL2RenderingContext,
     private readonly registry: ResourceRegistry,
-    private readonly world: PixelWorld,
-    materials: readonly Material[],
-    emitterCapacity: number,
+    private readonly shared: RcSceneResources,
     preset: LightingPreset,
     private readonly config: CascadeConfig,
     readonly byteFormat: boolean,
     private readonly timing: GpuPassTimer | null,
     private readonly outsideMaterial: number,
-    spriteCapacity: number,
     private readonly liquidMaterial?: number,
     readPlayerLight = false,
     probeCapacity = 0,
@@ -99,7 +89,8 @@ export class RcPipeline {
     const { jfaScale, upperPeriod } = LIGHTING_PRESETS[preset];
     this.upperStart = Math.ceil(config.levels.length / 2);
     this.upperPeriod = upperPeriod;
-    const resources = this.resources = new RcResources(gl, registry, byteFormat, jfaScale);
+    const resources = this.resources = new RcResources(gl, registry, byteFormat, jfaScale, shared.programs);
+    const sprites = shared.sprites;
     const cave = liquidMaterial !== undefined;
     const caveDefine = cave ? "#define CAVE_MATERIALS\n" : "";
 
@@ -109,17 +100,6 @@ export class RcPipeline {
     this.emission = resources.texture(LIGHTING_WIDTH, LIGHTING_HEIGHT, resources.format);
     this.scene = resources.target(LIGHTING_WIDTH, LIGHTING_HEIGHT, [this.albedo, this.geometry, this.emission]);
     this.emitters = cave ? resources.target(LIGHTING_WIDTH, LIGHTING_HEIGHT, [this.geometry, this.emission]) : this.scene;
-
-    this.worldTexture = resources.texture(world.width, world.height, gl.R8);
-    this.uploadWorld(0, 0, world.width, world.height);
-    this.palette = resources.texture(materials.length, 2, gl.RGBA32F);
-    const palette = new Float32Array(materials.length * 8);
-    for (let i = 0; i < materials.length; i++) {
-      const { albedo, emissive, bounce, occluder } = materials[i];
-      palette.set([albedo.r, albedo.g, albedo.b, Math.max(0, Math.min(0.7, bounce))], i * 4);
-      palette.set([emissive.r, emissive.g, emissive.b, Number(occluder)], (materials.length + i) * 4);
-    }
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, materials.length, 2, gl.RGBA, gl.FLOAT, palette);
 
     this.seedA = resources.buffer(LIGHTING_WIDTH / jfaScale, LIGHTING_HEIGHT / jfaScale);
     this.seedB = resources.buffer(this.seedA.width, this.seedA.height);
@@ -135,7 +115,7 @@ export class RcPipeline {
 
     const base = this.config.levels[0];
     const meanTexture = () => resources.texture(base.columns, base.rows, resources.format, resources.filter);
-    this.directions = spriteCapacity ? [meanTexture(), meanTexture(), meanTexture()] : [];
+    this.directions = sprites ? [meanTexture(), meanTexture(), meanTexture()] : [];
     this.previous = resources.target(base.columns, base.rows, [meanTexture(), ...this.directions]);
     this.current = resources.target(base.columns, base.rows, [meanTexture(), ...this.directions]);
     const zero = new Float32Array(4);
@@ -160,7 +140,7 @@ export class RcPipeline {
         "uSpacing", "uBaseSpacing", "uInterval", "uBounce", "uProbePhase", "uHistoryOffset", "uHistoryPhase",
       ]),
       merge: resources.program("rc_merge", mergeFragment, mergeUniforms),
-      mean: spriteCapacity
+      mean: sprites
         ? resources.program("irr_mean", "#define KEEP_DIRECTIONS\n" + mergeFragment, mergeUniforms) : null,
       lighting: resources.program("lighting", caveDefine + lightingFragment, [
         "uGeometry", "uAlbedo", "uEmission", "uIrradiance", "uDistance", "uSpacing", "uProbePhase",
@@ -168,11 +148,7 @@ export class RcPipeline {
       ]),
       post: resources.program("post", postFragment, ["uColor", "uOutput", "uViewOffset"]),
     };
-    this.lightData = new Float32Array(emitterCapacity * 6);
-    this.lightBuffer = resources.instanceBuffer(this.lightData.byteLength);
-    this.vao = resources.vertexArray();
-    this.lightVao = resources.vertexArray(this.lightBuffer);
-    this.sprites = spriteCapacity ? new RcSprites(gl, resources, spriteCapacity) : null;
+    this.spriteProgram = sprites ? RcSprites.program(resources) : null;
     this.sync = {
       program: resources.program("sync", syncFragment, ["uIrradiance"]),
       target: resources.buffer(1, 1, gl.NEAREST, gl.RGBA8),
@@ -197,7 +173,7 @@ export class RcPipeline {
     this.rcGraph.add(PASS_NAMES[6], this.drawUpperMerge);
     this.rcGraph.add(PASS_NAMES[7], this.drawMean);
     this.outputGraph.add(PASS_NAMES[8], this.drawLighting);
-    if (this.sprites) this.outputGraph.add(SPRITE_PASS, this.drawSprites);
+    if (this.spriteProgram) this.outputGraph.add(SPRITE_PASS, this.drawSprites);
     this.outputGraph.add(BASE_PASS_NAMES[9], this.drawPost);
     this.probe = readPlayerLight || probeCapacity ? registry.register({
       create: () => new ProbeReadback(gl, byteFormat, probeCapacity),
@@ -220,11 +196,11 @@ export class RcPipeline {
     // Copy a completed readback before queuing the new frame's drawing commands.
     if (timeMs !== undefined) this.probe?.poll();
     const zoneMoved = !this.historyValid || frame.zoneX !== this.historyX || frame.zoneY !== this.historyY;
-    const sceneChanged = zoneMoved || this.world.dirty !== null || frame.lightRevision !== this.lastLightRevision
+    const sceneChanged = zoneMoved || this.shared.world.dirty !== null || frame.lightRevision !== this.lastLightRevision
       || frame.bounceEnabled !== this.lastBounceEnabled;
     if (zoneMoved) this.updateProbePhases(frame);
     this.activeCount = sceneChanged ? this.cascades.length : this.cascadeCount(benchmarkIndex ?? this.frameIndex);
-    this.gl.bindVertexArray(this.vao);
+    this.gl.bindVertexArray(this.shared.vao);
     this.sceneGraph.run(frame);
     this.rcGraph.run(frame);
     if (debug) {
@@ -298,7 +274,7 @@ export class RcPipeline {
   }
 
   measureBatch(frame: RenderFrame, rcOnly: boolean, repetitions: number): number {
-    this.gl.bindVertexArray(this.vao);
+    this.gl.bindVertexArray(this.shared.vao);
     const texture = rcOnly ? this.current.texture : null;
 
     // The last live frame (and the full-frame batches) ends with P11 bound.
@@ -340,7 +316,7 @@ export class RcPipeline {
       this.cascades[this.activeCount - 1].trace.texture, this.cascades[1].merged!.texture,
       this.current.texture, this.lighting.texture, null,
     ];
-    if (this.sprites) targets.splice(9, 0, this.lighting.texture);
+    if (this.spriteProgram) targets.splice(9, 0, this.lighting.texture);
     const samples = new Float64Array(targets.length);
     for (let i = 0; i < samples.length; i++) {
       const graph = i < 2 ? this.sceneGraph : i < 8 ? this.rcGraph : this.outputGraph;
@@ -361,8 +337,8 @@ export class RcPipeline {
   }
 
   measureSpritePass(frame: RenderFrame, repetitions: number): number | null {
-    if (!this.sprites) return null;
-    this.gl.bindVertexArray(this.vao);
+    if (!this.spriteProgram) return null;
+    this.gl.bindVertexArray(this.shared.vao);
     const ms = this.measurePassBatch(this.outputGraph, 1, frame, this.lighting.texture, repetitions);
     this.checkSync();
     return ms;
@@ -433,24 +409,12 @@ export class RcPipeline {
     this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
   }
 
-  private uploadWorld(left: number, top: number, width: number, height: number): void {
-    const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.worldTexture);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.world.width);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, left, top, width, height, gl.RED, gl.UNSIGNED_BYTE,
-                     this.world.pixels, top * this.world.width + left);
-    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    this.world.clearDirty();
-  }
-
   private readonly drawScene = (frame: RenderFrame): void => {
-    const dirty = this.world.dirty;
-    if (dirty) this.uploadWorld(dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top);
+    const dirty = this.shared.world.dirty;
+    if (dirty) this.shared.uploadWorld(dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top);
     const u = this.use(this.programs.scene, this.scene);
-    this.bind(u.uWorld, 0, this.worldTexture);
-    this.bind(u.uPalette, 1, this.palette);
+    this.bind(u.uWorld, 0, this.shared.worldTexture);
+    this.bind(u.uPalette, 1, this.shared.palette);
     this.gl.uniform2i(u.uZoneOrigin, frame.zoneX, frame.zoneY);
     this.gl.uniform1i(u.uOutside, this.outsideMaterial);
     if (this.liquidMaterial !== undefined) {
@@ -469,27 +433,27 @@ export class RcPipeline {
       const radius = Math.max(3, frame.emitterRadius[i]);
       if (x + radius < 0 || y + radius < 0 || x - radius >= LIGHTING_WIDTH || y - radius >= LIGHTING_HEIGHT) continue;
       const power = frame.emitterPower[i];
-      this.lightData[offset++] = x;
-      this.lightData[offset++] = y;
+      this.shared.lightData[offset++] = x;
+      this.shared.lightData[offset++] = y;
       // The GPU instance uses the radius sign to mark a visible disk.
-      this.lightData[offset++] = frame.emitterVisibleDisk[i] ? -radius : radius;
-      this.lightData[offset++] = frame.emitterR[i] * power;
-      this.lightData[offset++] = frame.emitterG[i] * power;
-      this.lightData[offset++] = frame.emitterB[i] * power;
+      this.shared.lightData[offset++] = frame.emitterVisibleDisk[i] ? -radius : radius;
+      this.shared.lightData[offset++] = frame.emitterR[i] * power;
+      this.shared.lightData[offset++] = frame.emitterG[i] * power;
+      this.shared.lightData[offset++] = frame.emitterB[i] * power;
     }
     if (offset === 0) return;
     const u = this.use(this.programs.light, this.emitters);
     gl.uniform2f(u.uZone, LIGHTING_WIDTH, LIGHTING_HEIGHT);
     if (this.liquidMaterial !== undefined) {
-      this.bind(u.uWorld, 0, this.worldTexture);
-      this.bind(u.uPalette, 1, this.palette);
+      this.bind(u.uWorld, 0, this.shared.worldTexture);
+      this.bind(u.uPalette, 1, this.shared.palette);
       gl.uniform2i(u.uZoneOrigin, frame.zoneX, frame.zoneY);
     }
-    gl.bindVertexArray(this.lightVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.lightBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.lightData, 0, offset);
+    gl.bindVertexArray(this.shared.lightVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.shared.lightBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.shared.lightData, 0, offset);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, offset / 6);
-    gl.bindVertexArray(this.vao);
+    gl.bindVertexArray(this.shared.vao);
   };
 
   private readonly drawSeed = (): void => {
@@ -581,7 +545,8 @@ export class RcPipeline {
 
   private readonly drawSprites = (frame: RenderFrame): void => {
     const base = this.cascades[0];
-    this.sprites?.draw(frame, this.lighting, this.directions, this.config.baseSpacing, base.phaseX, base.phaseY, this.vao);
+    this.shared.sprites!.draw(this.spriteProgram!, frame, this.lighting, this.directions,
+      this.config.baseSpacing, base.phaseX, base.phaseY, this.shared.vao);
   };
 
   private readonly drawPost = (frame: RenderFrame): void => {

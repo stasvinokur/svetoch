@@ -8,6 +8,11 @@ const WARMUP_MS = 3000;
 const SAMPLE_CAPACITY = 65536;
 const LONG_FRAME_MULTIPLIER = 1.25;
 const TARGET_60_FRAME_MS = 16.7;
+const TARGET_60_JITTER_MS = 0.5;
+
+export function benchmarkBuildId(version: string, build?: { commit: string; entry: string }): string {
+  return build ? `${build.commit}:${build.entry}` : `dev:${version}`;
+}
 
 interface BenchmarkScene {
   seekBenchmarkCamera(elapsedMs: number): void;
@@ -25,6 +30,7 @@ export class BenchmarkRun {
   private previousElapsed = 0;
   private previousTime = NaN;
   private frameMs = NaN;
+  private measuredMs = 0;
   private initial!: QualityStep;
   private readonly changes: { atMs: number; preset: LightingPreset; step: QualityStep }[] = [];
   started = false;
@@ -61,7 +67,8 @@ export class BenchmarkRun {
       this.emitterCounts.push(emitters, this.elapsed);
       this.maxEmitters = Math.max(this.maxEmitters, emitters);
     }
-    if (this.previousElapsed < this.warmupMs || this.elapsed > this.seconds * 1000 || !(this.frameMs > 0)) return;
+    if (this.previousElapsed < this.warmupMs || this.previousElapsed >= this.seconds * 1000 || !(this.frameMs > 0)) return;
+    this.measuredMs += this.frameMs;
     this.frameIntervals.push(this.frameMs, this.elapsed);
     this.cpuTimes.push(cpuMs, this.elapsed);
   }
@@ -82,10 +89,14 @@ export class BenchmarkRun {
     const source = "приблизительно (CPU/интервал)" as const;
     const refreshSource = refresh.observed ? source : "приблизительно (предполагаемый период обновления)";
     const target60ThresholdMs = LONG_FRAME_MULTIPLIER * Math.max(refresh.value, TARGET_60_FRAME_MS);
+    const onTimeThresholdMs = TARGET_60_FRAME_MS + TARGET_60_JITTER_MS;
+    const lateShare = this.frameIntervals.shareAbove(onTimeThresholdMs);
     return {
       durationSeconds: this.seconds,
       warmupSeconds: this.warmupMs / 1000,
       sampleCount: this.frameIntervals.count,
+      measuredSeconds: this.measuredMs / 1000,
+      fps: this.measuredMs > 0 ? 1000 * this.frameIntervals.count / this.measuredMs : null,
       refreshIntervalMs: { source, ...refresh },
       frameIntervalMs: {
         source,
@@ -104,6 +115,13 @@ export class BenchmarkRun {
         thresholdMultiplier: LONG_FRAME_MULTIPLIER,
         targetFrameIntervalMs: TARGET_60_FRAME_MS,
         thresholdMs: target60ThresholdMs,
+      },
+      onTimeFrameShareTarget60: {
+        source,
+        value: lateShare === null ? null : 1 - lateShare,
+        targetFrameIntervalMs: TARGET_60_FRAME_MS,
+        jitterToleranceMs: TARGET_60_JITTER_MS,
+        thresholdMs: onTimeThresholdMs,
       },
       cpuP95Ms: { source, value: this.cpuTimes.percentile(0.95) },
       initialPreset: QUALITY_STEPS[this.initial],

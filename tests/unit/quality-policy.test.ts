@@ -116,10 +116,16 @@ test("does not oscillate after a promotion fails at unchanged lower-tier load", 
   expect(changes).toEqual([[6000, 1], [9000, 2], [31000, 1]]);
 });
 
-test.each([null, 12])("does not reduce quality during steady 33.3 ms browser throttling with GPU p95 %s", (gpuP95) => {
+test.each([null, 4])("does not reduce quality during steady 33.3 ms browser throttling with GPU p95 %s", (gpuP95) => {
   const throttled = { ...base, gpuP95, frameP95: 33.4, rafP05: 33.1, rafP95: 33.4, rafP99: 33.7 };
   const recorded = Array.from({ length: 30 }, (_, i) => [i * 500, throttled] as const);
   expect(replay(initialQuality(1, 0), recorded).changes).toEqual([]);
+});
+
+test.each([12, 24])("reduces at 33.3 ms rAF with reliable GPU overload of %s ms", (gpuP95) => {
+  const slow = { ...base, gpuP95, cpuP95: 2, frameP95: 33.3, rafP05: 33.3, rafP95: 33.3, rafP99: 33.3 };
+  const recorded = Array.from({ length: 241 }, (_, i) => [i * 250, slow] as const);
+  expect(replay(initialQuality(1, 0), recorded).changes).toEqual([[3000, 2], [6000, 3], [9000, 4]]);
 });
 
 test("requires ten seconds of interval headroom and a thirty-second wait after dropping without GPU timers", () => {

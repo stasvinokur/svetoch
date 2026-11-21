@@ -52,7 +52,22 @@ test("keeps the established refresh period during overload", () => {
 test("ignores a doubled cadence when direct 120 Hz intervals are present below the confirmation threshold", () => {
   const intervals = samples([8.33, 16.67, 16.67, 16.67, 16.67, 16.67]);
   expect(estimateRefreshInterval(intervals, DEFAULT_REFRESH_INTERVAL)).toEqual(DEFAULT_REFRESH_INTERVAL);
-  expect(estimateRefreshInterval(samples([16.67], 120), OBSERVED_120_HZ)).toEqual(OBSERVED_120_HZ);
+});
+
+test("changes a confirmed period only after sustained evidence of a slower cadence", () => {
+  const slower = [16.67, 16.66, 16.68, 16.67, 16.67, 16.66, 16.67, 16.68, 16.67, 33.3];
+  expect(estimateRefreshInterval(samples(slower, 45), OBSERVED_120_HZ)).toEqual(OBSERVED_120_HZ);
+  expect(estimateRefreshInterval(samples(slower), OBSERVED_120_HZ))
+    .toEqual({ value: 1000 / 60, observed: true });
+});
+
+test("learns 60 Hz when rAF resumes at a slower rate after a cadence reset", () => {
+  const metrics = new BrowserFrameMetrics();
+  for (let i = 0; i <= 30; i++) metrics.observeRaf(i * 1000 / 120);
+  expect(metrics.snapshot(250, false).refreshInterval).toEqual(OBSERVED_120_HZ);
+  metrics.resetCadence();
+  for (let i = 0; i <= 75; i++) metrics.observeRaf(2000 + i * 1000 / 60);
+  expect(metrics.snapshot(3250, false).refreshInterval).toEqual({ value: 1000 / 60, observed: true });
 });
 
 test("estimates 75 Hz from direct observations", () => {

@@ -23,9 +23,7 @@ export class SyncBenchmark {
     private readonly loop: RenderLoop,
     private readonly repetitions: number,
     private readonly showResult: (result: string) => void,
-  ) {
-    document.addEventListener("visibilitychange", this.warmup);
-  }
+  ) {}
 
   get complete(): boolean { return this.finished; }
 
@@ -41,8 +39,12 @@ export class SyncBenchmark {
 
   private readonly warmup = (): void => {
     window.clearTimeout(this.timer);
+    if (!this.active) {
+      this.loop.stop();
+      return;
+    }
     this.loop.start();
-    if (!this.active || this.finished || document.hidden) return;
+    if (this.finished) return;
     this.batch = 0;
     this.showResult("Sync · прогрев");
     this.timer = window.setTimeout(this.measure, WARMUP_MS);

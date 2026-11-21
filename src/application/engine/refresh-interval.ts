@@ -11,6 +11,8 @@ const STANDARD_RATES_HZ = [240, 165, 144, 120, 100, 90, 75, 60] as const;
 const PERIOD_TOLERANCE = 0.04;
 const MIN_MATCHES = 12;
 const MIN_SHARE = 0.25;
+const SLOWER_MIN_SHARE = 0.9;
+const SLOWER_EVIDENCE_MS = 1000;
 
 const PERIODS = STANDARD_RATES_HZ.map((hz, index) => {
   const period = 1000 / hz;
@@ -43,10 +45,15 @@ export function estimateRefreshInterval(intervals: PercentileWindow, previous: R
   let seen = 0;
   for (let i = 0; i < PERIODS.length; i++) {
     const { period, min, max, fasterAliases, skipped } = PERIODS[i];
-    if (period > previous.value || (period === previous.value && previous.observed)) break;
     const matches = intervals.countBetween(min, max);
     if (matches < MIN_MATCHES) continue;
-    if (matches >= required && (seen & fasterAliases) === 0
+    if (period === previous.value && previous.observed) return previous;
+    // Slower displays must look like a new, stable cadence rather than a few missed rAFs.
+    const slower = period > previous.value;
+    const enough = slower
+      ? matches >= Math.ceil(intervals.count * SLOWER_MIN_SHARE) && matches * period >= SLOWER_EVIDENCE_MS
+      : matches >= required;
+    if (enough && (seen & fasterAliases) === 0
         && !skipped.some((range) => intervals.countBetween(range.min, range.max) >= required)) {
       return { value: period, observed: true };
     }

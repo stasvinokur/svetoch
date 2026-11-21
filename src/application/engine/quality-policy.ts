@@ -77,7 +77,7 @@ export function qualityPolicy(state: QualityState, m: QualityMetrics, now: numbe
     && m.rafP05 >= 32.8 && m.rafP99 <= 33.8 && m.cpuP95 < 8;
   const gpuMs = m.gpuP95;
   const usingGpu = gpuMs !== null;
-  const over = !throttled && step < 4 && (gpuMs === null ? (m.frameP95 ?? 0) > 18.5 : gpuMs > 11);
+  const over = step < 4 && (gpuMs === null ? !throttled && (m.frameP95 ?? 0) > 18.5 : gpuMs > 11);
   const rafLimit = m.refreshMs + Math.max(MIN_CADENCE_TOLERANCE_MS, m.refreshMs * 0.08);
   const frameLimit = m.refreshMs + Math.max(MIN_CADENCE_TOLERANCE_MS, m.refreshMs * 0.1);
   const fallback = m.cpuP95 !== null && m.cpuP95 < 6 && m.rafP95 !== null

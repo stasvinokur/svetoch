@@ -10,6 +10,7 @@ import type { GlContext } from "./gl-context";
 import { BASE_PASS_NAMES, GpuPassTimer } from "./gpu-pass-timer";
 import { describePasses } from "./rc/benchmark-report";
 import { RcPipeline } from "./rc/rc-pipeline";
+import { RcSceneResources } from "./rc/rc-scene-resources";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
 
@@ -24,10 +25,17 @@ export interface RadianceScene {
   readonly probeCapacity?: number;
 }
 
+interface ScenePipeline {
+  readonly shared: RcSceneResources;
+  pipeline: RcPipeline;
+}
+
+const MINIMAL_PRESET = "potato";
+
 export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   readonly views = DEBUG_VIEWS;
   private readonly timer: RegisteredResource<GpuPassTimer>;
-  private pipeline: RegisteredResource<RcPipeline>;
+  private resources: RegisteredResource<ScenePipeline> | null = null;
   private cascadeConfig: CascadeConfig;
   private debugView: Exclude<DebugSelection, { view: "final" }> | undefined;
   private syncPasses: Float64Array | null = null;
@@ -47,11 +55,17 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
           + Number(!!(this.scene.readPlayerLight || this.scene.probeCapacity))),
       destroy: (timer) => timer.destroy(),
     });
-    this.pipeline = this.registerPipeline();
+    try {
+      this.resources = this.registerScene(scene);
+    } catch (error) {
+      context.fail(error);
+      this.resources = this.registerScene(scene);
+    }
   }
 
   get timerReliability(): TimerReliability { return this.timer.current?.reliability ?? "unavailable"; }
 
+  get forcedByte(): boolean { return this.forceByte; }
   get lightingPreset(): LightingPreset { return this.preset; }
   get cascadeLevels() { return this.cascadeConfig.levels; }
 
@@ -59,7 +73,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     if (selection.view === "final") {
       this.debugView = undefined;
     } else {
-      this.pipeline.current?.prepareDebugViews();
+      this.pipeline?.prepareDebugViews();
       this.debugView = selection;
     }
   }
@@ -71,29 +85,24 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
 
   resetSyncTimings(): void { this.syncPasses = null; }
 
-  resetLightingHistory(): void { this.pipeline.current?.resetLightingHistory(); }
+  resetLightingHistory(): void { this.pipeline?.resetLightingHistory(); }
 
   readLight(x: number, y: number) {
-    return this.pipeline.current?.probe?.readLight(x, y) ?? null;
+    return this.pipeline?.probe?.readLight(x, y) ?? null;
   }
 
   readPoints(destination: Float32Array, sceneTime: number): void {
-    const probe = this.pipeline.current?.probe;
+    const probe = this.pipeline?.probe;
     if (probe) probe.readPoints(destination, sceneTime);
     else destination.fill(0);
   }
 
   replaceScene(scene: RadianceScene): void {
-    const previous = this.scene;
-    this.pipeline.release();
+    if (!this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
+    const replacement = this.registerScene(scene);
+    this.resources?.release();
+    this.resources = replacement;
     this.scene = scene;
-    try {
-      this.pipeline = this.registerPipeline();
-    } catch (error) {
-      this.scene = previous;
-      this.pipeline = this.registerPipeline();
-      throw error;
-    }
     this.resetGpuSamples();
     this.resetSyncTimings();
   }
@@ -110,29 +119,23 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   }
 
   get format(): "RGBA8" | "RGBA16F" | null {
-    const pipeline = this.pipeline.current;
+    const pipeline = this.pipeline;
     return pipeline ? (pipeline.byteFormat ? "RGBA8" : "RGBA16F") : null;
   }
 
   configure(preset: LightingPreset, forceByte: boolean): void {
     if (preset === this.preset && forceByte === this.forceByte) return;
-    const previousPreset = this.preset;
-    const previousFormat = this.forceByte;
-    const previousConfig = this.cascadeConfig;
-    this.pipeline.release();
-    this.resetGpuSamples();
+    const current = this.resources?.current;
+    if (!current || !this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
+    const config = preset === this.preset ? this.cascadeConfig : CascadeConfig.forPreset(preset);
+    // The old graph remains usable if allocation of the new targets fails.
+    const replacement = this.createPipeline(this.scene, current.shared, preset, config, forceByte);
+    current.pipeline.destroy();
+    current.pipeline = replacement;
     this.preset = preset;
     this.forceByte = forceByte;
-    if (preset !== previousPreset) this.cascadeConfig = CascadeConfig.forPreset(preset);
-    try {
-      this.pipeline = this.registerPipeline();
-    } catch (error) {
-      this.preset = previousPreset;
-      this.forceByte = previousFormat;
-      this.cascadeConfig = previousConfig;
-      this.pipeline = this.registerPipeline();
-      throw error;
-    }
+    this.cascadeConfig = config;
+    this.resetGpuSamples();
   }
 
   resize(width: number, height: number): void {
@@ -146,23 +149,30 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   }
 
   render(frame: RenderFrame, timeMs?: number): void {
-    if (!this.context.canRender) return;
+    const pipeline = this.pipeline;
+    if (!pipeline || !this.context.canRender) return;
     const timer = this.timer.current;
     const debugView = this.debugView;
-    if (timeMs !== undefined) {
-      timer?.poll();
-      // Live queries describe the standard graph, including its P11 pass.
-      if (!debugView) timer?.beginFrame(timeMs, false);
-    }
     try {
-      this.pipeline.current?.render(frame, undefined, debugView, timeMs);
-    } finally {
-      if (timeMs !== undefined) timer?.endFrame();
+      if (timeMs !== undefined) {
+        timer?.poll();
+        // Live queries describe the standard graph, including its P11 pass.
+        if (!debugView) timer?.beginFrame(timeMs, false);
+      }
+      try {
+        pipeline.render(frame, undefined, debugView, timeMs);
+      } finally {
+        if (timeMs !== undefined) timer?.endFrame();
+      }
+    } catch (error) {
+      this.context.fail(error);
     }
   }
 
+  private get pipeline(): RcPipeline | null { return this.resources?.current?.pipeline ?? null; }
+
   private get activePipeline(): RcPipeline {
-    const pipeline = this.pipeline.current;
+    const pipeline = this.pipeline;
     if (!pipeline || !this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
     return pipeline;
   }
@@ -188,34 +198,66 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     return this.activePipeline.measureSpritePass(frame, repetitions);
   }
 
-  private registerPipeline(): RegisteredResource<RcPipeline> {
+  private registerScene(scene: RadianceScene): RegisteredResource<ScenePipeline> {
     return this.context.resources.register({
       create: () => {
-        const caps = this.context.capabilities;
-        const byte = this.forceByte || !(caps.colorBufferFloat || caps.colorBufferHalfFloat);
+        const shared = new RcSceneResources(this.context.gl, scene.world, scene.materials,
+          scene.emitterCapacity, scene.spriteCapacity ?? 0);
         try {
-          return this.createPipeline(byte);
+          try {
+            return { shared, pipeline: this.createPipeline(scene, shared, this.preset, this.cascadeConfig, this.forceByte) };
+          } catch (error) {
+            // A new scene can fail without interrupting the current one. At startup
+            // and restoration there is no working graph to retain.
+            if (this.pipeline || (this.preset === MINIMAL_PRESET && this.forceByte)) throw error;
+            const config = CascadeConfig.forPreset(MINIMAL_PRESET);
+            const pipeline = this.createPipeline(scene, shared, MINIMAL_PRESET, config, true);
+            this.preset = MINIMAL_PRESET;
+            this.forceByte = true;
+            this.cascadeConfig = config;
+            return { shared, pipeline };
+          }
         } catch (error) {
-          if (byte || !(error instanceof IncompleteFramebuffer)) throw error;
-          return this.createPipeline(true);
+          shared.destroy();
+          throw error;
         }
       },
-      destroy: (pipeline) => pipeline.destroy(),
+      destroy: ({ pipeline, shared }) => {
+        pipeline.destroy();
+        shared.destroy();
+      },
     });
   }
 
-  private createPipeline(byte: boolean): RcPipeline {
-    const resources = new ResourceRegistry();
+  private createPipeline(
+    scene: RadianceScene, shared: RcSceneResources, preset: LightingPreset, config: CascadeConfig, forceByte: boolean,
+  ): RcPipeline {
+    const caps = this.context.capabilities;
+    const byte = forceByte || !(caps.colorBufferFloat || caps.colorBufferHalfFloat);
     try {
-      const { world, materials, emitterCapacity, outsideMaterial = 0, spriteCapacity = 0,
-        liquidMaterial, readPlayerLight, probeCapacity } = this.scene;
-      const pipeline = new RcPipeline(this.context.gl, resources, world, materials,
-        emitterCapacity, this.preset, this.cascadeConfig, byte, this.timer.current, outsideMaterial,
-        spriteCapacity, liquidMaterial, readPlayerLight, probeCapacity);
+      return this.buildPipeline(scene, shared, preset, config, byte);
+    } catch (error) {
+      if (byte || !(error instanceof IncompleteFramebuffer)) throw error;
+      return this.buildPipeline(scene, shared, preset, config, true);
+    }
+  }
+
+  private buildPipeline(
+    scene: RadianceScene, shared: RcSceneResources, preset: LightingPreset, config: CascadeConfig, byte: boolean,
+  ): RcPipeline {
+    const resources = new ResourceRegistry();
+    const gl = this.context.gl;
+    try {
+      const pipeline = new RcPipeline(gl, resources, shared, preset, config, byte, this.timer.current,
+        scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity);
       if (this.debugView) pipeline.prepareDebugViews();
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) throw new Error(`RC: ошибка ресурсов конвейера (0x${error.toString(16)})`);
       return pipeline;
     } catch (error) {
       resources.destroy();
+      // Allocation errors belong to the discarded graph.
+      while (!gl.isContextLost() && gl.getError() !== gl.NO_ERROR) {}
       throw error;
     }
   }

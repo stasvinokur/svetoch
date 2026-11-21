@@ -19,37 +19,21 @@ export interface RcProgram<Uniform extends string> {
 
 export class IncompleteFramebuffer extends Error {}
 
-export class RcResources {
-  readonly format: number;
-  readonly filter: number;
-  private readonly header: string;
+/** Variant programs live with the scene and are rebuilt with its GL context. */
+export class RcProgramCache {
+  private readonly programs = new Map<string, RcProgram<string>>();
 
-  constructor(
-    private readonly gl: WebGL2RenderingContext,
-    private readonly registry: ResourceRegistry,
-    byteFormat: boolean,
-    jfaScale: number,
-  ) {
-    this.format = byteFormat ? gl.RGBA8 : gl.RGBA16F;
-    this.filter = byteFormat ? gl.NEAREST : gl.LINEAR;
-    this.header = `#version 300 es
-precision highp float;
-precision highp int;
-precision highp sampler2D;
-#define BYTE_FORMAT ${byteFormat ? 1 : 0}
-#define JFA_SCALE ${jfaScale}
-const vec2 ZONE = vec2(${LIGHTING_WIDTH}.0, ${LIGHTING_HEIGHT}.0);
-const vec2 VIEW = vec2(${VIEW_WIDTH}.0, ${VIEW_HEIGHT}.0);
-`;
-  }
+  constructor(private readonly registry: ResourceRegistry) {}
 
-  program<const Uniform extends string>(
-    name: string, fragment: string, names: readonly Uniform[], vertex = fullscreen,
+  get<const Uniform extends string>(
+    gl: WebGL2RenderingContext, name: string, vertex: string, fragment: string, names: readonly Uniform[],
   ): RcProgram<Uniform> {
-    const gl = this.gl;
-    return this.registry.register({
+    const key = JSON.stringify([name, vertex, fragment, names]);
+    const existing = this.programs.get(key);
+    if (existing) return existing;
+    const compiled = this.registry.register({
       create: () => {
-        const program = createProgram(gl, name, vertex, this.header + radiance + jfa + fragment);
+        const program = createProgram(gl, name, vertex, fragment);
         const uniform = {} as Record<Uniform, WebGLUniformLocation>;
         for (const key of names) {
           const location = gl.getUniformLocation(program, key);
@@ -63,6 +47,40 @@ const vec2 VIEW = vec2(${VIEW_WIDTH}.0, ${VIEW_HEIGHT}.0);
       },
       destroy: (resource) => gl.deleteProgram(resource.program),
     }).current!;
+    this.programs.set(key, compiled);
+    return compiled;
+  }
+}
+
+export class RcResources {
+  readonly format: number;
+  readonly filter: number;
+  private readonly header: string;
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly registry: ResourceRegistry,
+    byteFormat: boolean,
+    private readonly jfaScale: number,
+    private readonly programs = new RcProgramCache(registry),
+  ) {
+    this.format = byteFormat ? gl.RGBA8 : gl.RGBA16F;
+    this.filter = byteFormat ? gl.NEAREST : gl.LINEAR;
+    this.header = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+#define BYTE_FORMAT ${byteFormat ? 1 : 0}
+const vec2 ZONE = vec2(${LIGHTING_WIDTH}.0, ${LIGHTING_HEIGHT}.0);
+const vec2 VIEW = vec2(${VIEW_WIDTH}.0, ${VIEW_HEIGHT}.0);
+`;
+  }
+
+  program<const Uniform extends string>(
+    name: string, fragment: string, names: readonly Uniform[], vertex = fullscreen,
+  ): RcProgram<Uniform> {
+    const scale = fragment.includes("JFA_SCALE") ? `#define JFA_SCALE ${this.jfaScale}\n` : "";
+    return this.programs.get(this.gl, name, vertex, this.header + scale + radiance + jfa + fragment, names);
   }
 
   texture(width: number, height: number, format: number, filter: number = this.gl.NEAREST): WebGLTexture {

@@ -1,6 +1,8 @@
 import type { RendererState, RendererStateListener } from "@app/ports/renderer";
 import { ResourceRegistry } from "./resource-registry";
 
+type FailureSource = "render" | "restore";
+
 function probeCapabilities(gl: WebGL2RenderingContext) {
   const debugRenderer = gl.getExtension("WEBGL_debug_renderer_info");
   return {
@@ -17,6 +19,7 @@ export class GlContext {
   readonly resources = new ResourceRegistry();
   private readonly stateListeners = new Set<RendererStateListener>();
   private state: RendererState = "active";
+  failureSource: FailureSource | null = null;
   private detectedCapabilities: ReturnType<typeof probeCapabilities>;
 
   static create(canvas: HTMLCanvasElement): GlContext | null {
@@ -58,6 +61,22 @@ export class GlContext {
     return () => { this.stateListeners.delete(listener); };
   }
 
+  fail(error: unknown, source: FailureSource = "render"): void {
+    if (this.gl.isContextLost()) {
+      this.resources.invalidate();
+      this.setState("suspended");
+      return;
+    }
+    this.resources.destroy();
+    console.error(error);
+    this.failureSource = source;
+    this.setState("failed");
+  }
+
+  retry(): void {
+    if (this.state === "failed" && !this.gl.isContextLost()) this.onContextRestored();
+  }
+
   private setState(state: RendererState): void {
     this.state = state;
     for (const listener of this.stateListeners) listener(state);
@@ -74,10 +93,10 @@ export class GlContext {
       this.detectedCapabilities = probeCapabilities(this.gl);
       this.resources.restore();
     } catch (error) {
-      console.error(error);
-      this.setState("failed");
+      this.fail(error, "restore");
       return;
     }
+    this.failureSource = null;
     this.setState("active");
   };
 
