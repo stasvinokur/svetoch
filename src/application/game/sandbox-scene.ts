@@ -1,7 +1,7 @@
 import { hsv } from "@domain/engine/lighting/color";
 import { LightSource } from "@domain/engine/lighting/light-source";
 import { Rng } from "@domain/engine/sim/rng";
-import { Camera } from "@domain/engine/world/camera";
+import { Camera, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
 import { PixelWorld } from "@domain/engine/world/pixel-world";
 import { SandboxMaterial as Material } from "@domain/game/sandbox-materials";
 import type { RenderFrame } from "../dto/render-frame";
@@ -30,14 +30,15 @@ export class SandboxScene {
   private visibleX = 0;
   private visibleY = 0;
 
-  constructor(private readonly input: SandboxInput, seed: number, extraLights: number) {
+  constructor(private readonly input: SandboxInput | null, seed: number, extraLights: number, benchmark = false) {
     this.emitterCapacity = 1 + extraLights + USER_LIGHTS;
     this.lights = Array.from({ length: this.emitterCapacity }, () => new LightSource(0, 0, 0, COLORS[0], 0));
     const random = new Rng(seed);
     this.buildWorld(random);
     this.addLight(166, 164, 13, 0, 14);
     for (let i = 0; i < extraLights; i++) {
-      this.addLight(22 + random.next() * 686, 26 + random.next() * 372,
+      this.addLight(22 + random.next() * (benchmark ? this.world.width - 44 : 686),
+                    26 + random.next() * (benchmark ? this.world.height - 52 : 372),
                     3 + random.next(), i % COLORS.length, 1.8 + random.next() * 1.2);
     }
   }
@@ -77,6 +78,7 @@ export class SandboxScene {
   }
 
   readonly simulate = (dt: number): void => {
+    if (!this.input) return;
     const state = this.inputState;
     this.input.read(state);
     const dx = Number((state.held & Action.right) !== 0) - Number((state.held & Action.left) !== 0);
@@ -111,6 +113,12 @@ export class SandboxScene {
     }
     this.previousBrush = state.brush;
   };
+
+  seekBenchmarkCamera(timeMs: number): void {
+    const progress = 1 - Math.abs((timeMs % 12000) / 6000 - 1);
+    this.camera.move(progress * (this.world.width - VIEW_WIDTH) - this.camera.x,
+                     progress * (this.world.height - VIEW_HEIGHT) - this.camera.y);
+  }
 
   readonly buildFrame = (frame: RenderFrame, alpha: number): void => {
     this.camera.writeView(frame, alpha);

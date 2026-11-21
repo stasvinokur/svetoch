@@ -1,14 +1,17 @@
 import type { RenderFrame } from "@app/dto/render-frame";
+import type { FrameMetrics, TimerReliability } from "@app/ports/frame-metrics";
 import type { Renderer, RendererStateListener } from "@app/ports/renderer";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
 import type { GlContext } from "./gl-context";
+import { GpuPassTimer } from "./gpu-pass-timer";
 import { RcPipeline } from "./rc/rc-pipeline";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
 
 export class RadianceRenderer implements Renderer {
+  private readonly timer: RegisteredResource<GpuPassTimer>;
   private pipeline: RegisteredResource<RcPipeline>;
 
   constructor(
@@ -19,9 +22,26 @@ export class RadianceRenderer implements Renderer {
     private readonly emitterCapacity: number,
     private preset: LightingPreset,
     private forceByte: boolean,
-    private readonly benchmark: boolean,
+    metrics: FrameMetrics,
   ) {
+    this.timer = context.resources.register({
+      create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics),
+      destroy: (timer) => timer.destroy(),
+    });
     this.pipeline = this.registerPipeline();
+  }
+
+  get timerReliability(): TimerReliability { return this.timer.current?.reliability ?? "unavailable"; }
+
+  get gpuPasses(): Float64Array | null {
+    const timer = this.timer.current;
+    return timer?.hasAverages ? timer.averages : null;
+  }
+
+  resetGpuSamples(): void { this.timer.current?.resetLiveSamples(); }
+
+  pollTimers(): void {
+    if (this.context.canRender) this.timer.current?.poll();
   }
 
   get format(): "RGBA8" | "RGBA16F" | null {
@@ -34,6 +54,7 @@ export class RadianceRenderer implements Renderer {
     const previousPreset = this.preset;
     const previousFormat = this.forceByte;
     this.pipeline.release();
+    this.resetGpuSamples();
     this.preset = preset;
     this.forceByte = forceByte;
     try {
@@ -56,14 +77,41 @@ export class RadianceRenderer implements Renderer {
     return this.context.onStateChange(listener);
   }
 
-  render(frame: RenderFrame): void {
-    if (this.context.canRender) this.pipeline.current?.render(frame);
+  render(frame: RenderFrame, timeMs?: number): void {
+    if (!this.context.canRender) return;
+    const timer = this.timer.current;
+    if (timeMs !== undefined) {
+      timer?.poll();
+      timer?.beginFrame(timeMs, false);
+    }
+    try {
+      this.pipeline.current?.render(frame);
+    } finally {
+      if (timeMs !== undefined) timer?.endFrame();
+    }
+  }
+
+  private get activePipeline(): RcPipeline {
+    const pipeline = this.pipeline.current;
+    if (!pipeline || !this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
+    return pipeline;
   }
 
   measureBatch(frame: RenderFrame, rcOnly: boolean, repetitions: number): number {
-    const pipeline = this.pipeline.current;
-    if (!pipeline || !this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
-    return pipeline.measureBatch(frame, rcOnly, repetitions);
+    return this.activePipeline.measureBatch(frame, rcOnly, repetitions);
+  }
+
+  validateTimers(frame: RenderFrame, repetitions: number, measuredMs?: number): void {
+    const timer = this.timer.current;
+    if (!timer?.startCalibration()) return;
+    const pipeline = this.activePipeline;
+    const syncMs = measuredMs ?? pipeline.measureBatch(frame, false, repetitions);
+    timer.finishCalibration(syncMs);
+    pipeline.captureCalibration(frame, repetitions);
+  }
+
+  measurePasses(frame: RenderFrame, repetitions: number): Float64Array {
+    return this.activePipeline.measurePasses(frame, repetitions);
   }
 
   private registerPipeline(): RegisteredResource<RcPipeline> {
@@ -86,7 +134,7 @@ export class RadianceRenderer implements Renderer {
     const resources = new ResourceRegistry();
     try {
       return new RcPipeline(this.context.gl, resources, this.world, this.materials,
-                            this.emitterCapacity, this.preset, byte, this.benchmark);
+                            this.emitterCapacity, this.preset, byte, this.timer.current);
     } catch (error) {
       resources.destroy();
       throw error;

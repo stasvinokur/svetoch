@@ -27,6 +27,8 @@ export class SyncBenchmark {
     document.addEventListener("visibilitychange", this.warmup);
   }
 
+  get complete(): boolean { return this.finished; }
+
   setAvailable(active: boolean): void {
     this.active = active;
     this.warmup();
@@ -69,7 +71,7 @@ export class SyncBenchmark {
     const median = Math.floor(REPEATS / 2);
     const rc = this.rcSamples.sort()[median].toFixed(2);
     const full = this.frameSamples.sort()[median].toFixed(2);
-    const report = `sync P3–P8=${rc} мс · кадр=${full} мс · источники=${this.frame.emitterCount} · K=${this.repetitions}`;
+    const report = `sync P3–P8=${rc} мс · кадр=${full} мс · источники=${this.frame.emitterCount} · K=${this.repetitions} · sync-замер`;
     this.showResult(report);
     console.info(report);
     this.loop.start();

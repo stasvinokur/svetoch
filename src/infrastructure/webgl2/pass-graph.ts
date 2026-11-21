@@ -18,13 +18,17 @@ export class PassGraph {
 
   run(frame: RenderFrame): void {
     for (let index = 0; index < this.passes.length; index++) {
-      const pass = this.passes[index];
-      this.timing?.begin(pass.name);
-      try {
-        pass.run(frame);
-      } finally {
-        this.timing?.end();
-      }
+      this.runPass(index, frame);
+    }
+  }
+
+  runPass(index: number, frame: RenderFrame): void {
+    const pass = this.passes[index];
+    this.timing?.begin(pass.name);
+    try {
+      pass.run(frame);
+    } finally {
+      this.timing?.end();
     }
   }
 }

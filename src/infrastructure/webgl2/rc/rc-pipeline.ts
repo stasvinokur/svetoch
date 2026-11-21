@@ -3,6 +3,7 @@ import { CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
+import { type GpuPassTimer, PASS_NAMES } from "../gpu-pass-timer";
 import { PassGraph } from "../pass-graph";
 import type { ResourceRegistry } from "../resource-registry";
 import distanceFragment from "../shaders/rc/distance.frag.glsl?raw";
@@ -27,9 +28,9 @@ interface CascadeTargets {
 }
 
 export class RcPipeline {
-  private readonly sceneGraph = new PassGraph();
-  private readonly rcGraph = new PassGraph();
-  private readonly outputGraph = new PassGraph();
+  private readonly sceneGraph: PassGraph;
+  private readonly rcGraph: PassGraph;
+  private readonly outputGraph: PassGraph;
   private readonly programs;
   private readonly worldTexture;
   private readonly palette;
@@ -70,8 +71,11 @@ export class RcPipeline {
     emitterCapacity: number,
     preset: LightingPreset,
     readonly byteFormat: boolean,
-    benchmark: boolean,
+    private readonly timing: GpuPassTimer | null,
   ) {
+    this.sceneGraph = new PassGraph(timing ?? undefined);
+    this.rcGraph = new PassGraph(timing ?? undefined);
+    this.outputGraph = new PassGraph(timing ?? undefined);
     const { baseSpacing, count, jfaScale, upperPeriod } = LIGHTING_PRESETS[preset];
     this.config = new CascadeConfig(baseSpacing, count, LIGHTING_WIDTH, LIGHTING_HEIGHT);
     this.upperStart = Math.ceil(count / 2);
@@ -137,24 +141,24 @@ export class RcPipeline {
     this.lightBuffer = resources.instanceBuffer(this.lightData.byteLength);
     this.vao = resources.vertexArray();
     this.lightVao = resources.vertexArray(this.lightBuffer);
-    this.sync = benchmark ? {
+    this.sync = {
       program: resources.program("sync", syncFragment, ["uIrradiance"]),
       target: resources.buffer(1, 1, gl.NEAREST, gl.RGBA8),
       pixel: new Uint8Array(4),
-    } : null;
+    };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.DITHER);
 
-    this.sceneGraph.add("P1 scene_mrt", this.drawScene);
-    this.sceneGraph.add("P2 emissive_add", this.drawLights);
-    this.rcGraph.add("P3 jfa_seed", this.drawSeed);
-    this.rcGraph.add("P4 jfa_jump", this.drawJumps);
-    this.rcGraph.add("P5 sdf", this.drawDistance);
-    this.rcGraph.add("P6 rc_trace", this.drawTrace);
-    this.rcGraph.add("P7 rc_merge", this.drawUpperMerge);
-    this.rcGraph.add("P8 irr_mean", this.drawMean);
-    this.outputGraph.add("P9 lighting", this.drawLighting);
-    this.outputGraph.add("P11 post", this.drawPost);
+    this.sceneGraph.add(PASS_NAMES[0], this.drawScene);
+    this.sceneGraph.add(PASS_NAMES[1], this.drawLights);
+    this.rcGraph.add(PASS_NAMES[2], this.drawSeed);
+    this.rcGraph.add(PASS_NAMES[3], this.drawJumps);
+    this.rcGraph.add(PASS_NAMES[4], this.drawDistance);
+    this.rcGraph.add(PASS_NAMES[5], this.drawTrace);
+    this.rcGraph.add(PASS_NAMES[6], this.drawUpperMerge);
+    this.rcGraph.add(PASS_NAMES[7], this.drawMean);
+    this.outputGraph.add(PASS_NAMES[8], this.drawLighting);
+    this.outputGraph.add(PASS_NAMES[9], this.drawPost);
   }
 
   destroy(): void {
@@ -186,15 +190,13 @@ export class RcPipeline {
   }
 
   measureBatch(frame: RenderFrame, rcOnly: boolean, repetitions: number): number {
-    const sync = this.sync;
-    if (!sync) throw new Error("RC: режим sync не запущен");
-    const gl = this.gl;
-    gl.bindVertexArray(this.vao);
+    this.gl.bindVertexArray(this.vao);
+    const texture = rcOnly ? this.current.texture : null;
 
     // The last live frame (and the full-frame batches) ends with P11 bound.
-    this.readSync(rcOnly, sync);
+    this.readSync(texture);
     let start = performance.now();
-    this.readSync(rcOnly, sync);
+    this.readSync(texture);
     const baseline = performance.now() - start;
     start = performance.now();
     for (let i = 0; i < repetitions; i++) {
@@ -205,20 +207,76 @@ export class RcPipeline {
         this.render(frame, i);
       }
     }
-    this.readSync(rcOnly, sync);
+    this.readSync(texture);
     const elapsed = performance.now() - start;
-    const error = gl.getError();
-    if (gl.isContextLost() || error !== gl.NO_ERROR) {
-      throw new Error(`RC: ошибка sync-замера (0x${error.toString(16)})`);
-    }
+    this.checkSync();
     return Math.max(0, elapsed - baseline) / repetitions;
   }
 
-  private readSync(rcOnly: boolean, sync: NonNullable<RcPipeline["sync"]>): void {
+  captureCalibration(frame: RenderFrame, repetitions: number): void {
+    for (let i = 0; i < repetitions; i++) {
+      this.timing?.beginFrame(0, true);
+      try {
+        this.render(frame, i);
+      } finally {
+        this.timing?.endFrame();
+      }
+    }
+  }
+
+  measurePasses(frame: RenderFrame, repetitions: number): Float64Array {
+    this.render(frame, 0);
+    this.activeCount = this.cascades.length;
+    const targets = [
+      this.geometry, this.emission, this.seedA.texture, this.seedB.texture, this.distance.texture,
+      this.cascades[this.activeCount - 1].trace.texture, this.cascades[1].merged!.texture,
+      this.current.texture, this.lighting.texture, null,
+    ];
+    const samples = new Float64Array(PASS_NAMES.length);
+    for (let i = 0; i < samples.length; i++) {
+      const graph = i < 2 ? this.sceneGraph : i < 8 ? this.rcGraph : this.outputGraph;
+      const index = i < 2 ? i : i < 8 ? i - 2 : i - 8;
+      if (i === 3) {
+        // JFA ping-pongs through seedA. Restore the same input before each timed run.
+        for (let run = 0; run < repetitions; run++) {
+          this.drawSeed();
+          this.readSync(this.seedA.texture);
+          samples[i] += this.measurePassBatch(graph, index, frame, targets[i], 1) / repetitions;
+        }
+      } else {
+        samples[i] = this.measurePassBatch(graph, index, frame, targets[i], repetitions);
+      }
+    }
+    this.checkSync();
+    return samples;
+  }
+
+  private measurePassBatch(
+    graph: PassGraph, index: number, frame: RenderFrame, target: WebGLTexture | null, repetitions: number,
+  ): number {
+    this.readSync(target);
+    let start = performance.now();
+    this.readSync(target);
+    const baseline = performance.now() - start;
+    start = performance.now();
+    for (let run = 0; run < repetitions; run++) graph.runPass(index, frame);
+    this.readSync(target);
+    return Math.max(0, performance.now() - start - baseline) / repetitions;
+  }
+
+  private checkSync(): void {
+    const error = this.gl.getError();
+    if (this.gl.isContextLost() || error !== this.gl.NO_ERROR) {
+      throw new Error(`RC: ошибка sync-замера (0x${error.toString(16)})`);
+    }
+  }
+
+  private readSync(texture: WebGLTexture | null): void {
     const gl = this.gl;
-    if (rcOnly) {
+    const sync = this.sync;
+    if (texture) {
       const uniform = this.use(sync.program, sync.target);
-      this.bind(uniform.uIrradiance, 0, this.current.texture);
+      this.bind(uniform.uIrradiance, 0, texture);
       this.draw();
     } else {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);

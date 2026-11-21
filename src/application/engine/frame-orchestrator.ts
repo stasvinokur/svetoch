@@ -1,5 +1,7 @@
 import { FIXED_STEP_SECONDS, FixedStep } from "@domain/engine/sim/fixed-step";
 import type { RenderFrame } from "../dto/render-frame";
+import type { Clock } from "../ports/clock";
+import type { FrameMetrics } from "../ports/frame-metrics";
 import type { FrameScheduler } from "../ports/frame-scheduler";
 import type { Renderer } from "../ports/renderer";
 
@@ -14,8 +16,9 @@ export class FrameOrchestrator {
     private readonly renderer: Renderer,
     private readonly frame: RenderFrame,
     private readonly simulate: (stepSeconds: number) => void,
-    private readonly buildFrame: (frame: RenderFrame, alpha: number) => void,
+    private readonly buildFrame: (frame: RenderFrame, alpha: number, timeMs: number) => void,
     private readonly onRendered?: () => void,
+    private readonly timing?: { clock: Clock; metrics: FrameMetrics },
   ) {}
 
   start(): void {
@@ -35,11 +38,13 @@ export class FrameOrchestrator {
     this.paused = paused;
     this.previousTimeMs = undefined;
     this.fixedStep.reset();
+    this.timing?.metrics.resetCadence();
   };
 
   private readonly onFrame = (timeMs: number): void => {
     if (!this.running || this.paused) return;
 
+    const cpuStart = this.timing?.clock.now() ?? timeMs;
     const dt = (timeMs - (this.previousTimeMs ?? timeMs)) / 1000;
     this.previousTimeMs = timeMs;
     const steps = this.fixedStep.advance(dt);
@@ -48,8 +53,9 @@ export class FrameOrchestrator {
     }
 
     this.frame.clear();
-    this.buildFrame(this.frame, this.fixedStep.alpha);
-    this.renderer.render(this.frame);
+    this.buildFrame(this.frame, this.fixedStep.alpha, timeMs);
+    this.renderer.render(this.frame, timeMs);
+    if (this.timing) this.timing.metrics.rendered(timeMs, this.timing.clock.now() - cpuStart);
     this.onRendered?.();
   };
 }

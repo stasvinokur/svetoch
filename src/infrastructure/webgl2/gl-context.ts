@@ -20,13 +20,18 @@ export class GlContext {
   private detectedCapabilities: ReturnType<typeof probeCapabilities>;
 
   static create(canvas: HTMLCanvasElement): GlContext | null {
-    const gl = canvas.getContext("webgl2", {
-      alpha: false,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      powerPreference: "high-performance",
-    });
+    let gl: WebGL2RenderingContext | null;
+    try {
+      gl = canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        powerPreference: "high-performance",
+      });
+    } catch {
+      return null;
+    }
     return gl ? new GlContext(canvas, gl) : null;
   }
 

@@ -1,12 +1,18 @@
-import type { Clock } from "@app/ports/clock";
 import type { FrameCallback, FrameScheduler, PauseCallback } from "@app/ports/frame-scheduler";
 
 export class RafScheduler implements FrameScheduler {
   private requestId: number | undefined;
   private onFrame: FrameCallback | undefined;
   private onPauseChange: PauseCallback | undefined;
+  private period = 0;
+  private nextFrame = NaN;
 
-  constructor(private readonly clock: Clock) {}
+  constructor(private readonly observeRaf?: FrameCallback) {}
+
+  setPotatoCap(enabled: boolean): void {
+    this.period = enabled ? 1000 / 30 : 0;
+    this.nextFrame = NaN;
+  }
 
   start(onFrame: FrameCallback, onPauseChange: PauseCallback): void {
     this.stop();
@@ -21,6 +27,7 @@ export class RafScheduler implements FrameScheduler {
     this.cancelFrame();
     this.onFrame = undefined;
     this.onPauseChange = undefined;
+    this.nextFrame = NaN;
   }
 
   private cancelFrame(): void {
@@ -33,19 +40,26 @@ export class RafScheduler implements FrameScheduler {
     const paused = document.hidden;
     if (paused) {
       this.cancelFrame();
+      this.nextFrame = NaN;
     } else if (this.requestId === undefined) {
       this.requestId = window.requestAnimationFrame(this.tick);
     }
     this.onPauseChange?.(paused);
   };
 
-  private readonly tick = (): void => {
+  private readonly tick: FrameRequestCallback = (time) => {
     // The document may already be hidden when its visibility event is queued.
     if (document.hidden) {
       this.requestId = undefined;
       return;
     }
     this.requestId = window.requestAnimationFrame(this.tick);
-    this.onFrame?.(this.clock.now());
+    this.observeRaf?.(time);
+    if (this.period > 0) {
+      if (time + 1 < this.nextFrame) return;
+      const next = this.nextFrame + this.period;
+      this.nextFrame = next > time ? next : time + this.period;
+    }
+    this.onFrame?.(time);
   };
 }

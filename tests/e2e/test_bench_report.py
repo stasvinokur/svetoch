@@ -1,0 +1,54 @@
+import json
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def test_auto_benchmark_publishes_report(demo_url):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        )
+        page = browser.new_page(viewport={"width": 900, "height": 650})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{demo_url}?bench=auto&seconds=5")
+        page.wait_for_function("window.__SVETOCH_BENCH__ !== undefined", timeout=45_000)
+        report = page.evaluate("window.__SVETOCH_BENCH__")
+
+        assert report["mode"] == "auto"
+        assert report["durationSeconds"] == 5
+        assert report["warmupSeconds"] == 3
+        assert report["sampleCount"] > 0
+        intervals = report["frameIntervalMs"]
+        assert 0 < intervals["p50"] <= intervals["p95"] <= intervals["p99"]
+        assert intervals["source"].startswith("приблизительно")
+        assert report["refreshIntervalMs"]["value"] > 0
+        assert 0 <= report["longFrameShare"]["value"] <= 1
+        assert report["longFrameShare"]["thresholdMultiplier"] == 1.25
+        assert report["cpuP95Ms"]["value"] >= 0
+
+        assert report["gpu"]["reliability"] in {"unavailable", "unverified", "unreliable", "reliable"}
+        assert report["gpu"]["source"] in {"GPU-замер", "sync-замер"}
+        assert len(report["gpu"]["passesMs"]) == 10
+        assert all(ms >= 0 for ms in report["gpu"]["passesMs"].values())
+        assert report["sync"]["source"] == "sync-замер"
+        assert report["sync"]["rcMs"] > 0
+        assert report["sync"]["frameMs"] > 0
+        for key in ("browser", "renderer", "buildVersion", "buildId"):
+            assert report[key]
+        for key in ("preset", "initialPreset"):
+            assert report[key] in {"high", "medium", "low", "potato"}
+        assert isinstance(report["changes"], list)
+        for change in report["changes"]:
+            assert 0 <= change["atMs"] <= 5000
+            assert 0 <= change["step"] <= 4
+        expected_canvas = {"width": 960, "height": 540, "dpr": 0.5} if report["qualityStep"] == 3 else {
+            "width": 1920, "height": 1080, "dpr": 1
+        }
+        assert report["canvas"] == expected_canvas
+        assert report["scene"]["lights"] == 20
+        assert json.loads(page.get_by_label("JSON в одну строку").input_value()) == report
+        expect(page.get_by_role("button", name="Скопировать JSON")).to_be_visible()
+        expect(page.locator(".bench-result pre")).to_be_visible()
+        assert errors == []
+        browser.close()
