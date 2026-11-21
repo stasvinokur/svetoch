@@ -12,11 +12,13 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "probe": "uv run --frozen tools/probe_host.py",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm test && pnpm build && uv run --frozen pytest && uv run --frozen tools/check_boundaries.py && uv run --frozen tools/privacy_check.py"
   },
   "devDependencies": {
+    "pyodide": "314.0.8",
     "typescript": "7.0.2",
     "vite": "8.3.8",
     "vitest": "5.1.1"

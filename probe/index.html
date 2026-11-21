@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Светоч — проверка хостинга</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      color: #e4ebe8;
+      background: #101715;
+      line-height: 1.5;
+    }
+    body { margin: 0; }
+    main { max-width: 76rem; margin: auto; padding: clamp(1rem, 4vw, 3.5rem); }
+    header { margin-bottom: 2.5rem; }
+    h1 { margin: 0 0 0.75rem; font-size: clamp(1.8rem, 4vw, 3.2rem); line-height: 1.1; }
+    h2 { margin: 2rem 0 0.65rem; font-size: 1.2rem; }
+    p { max-width: 65ch; color: #becbc4; }
+    a { color: #9fe0c1; }
+    button {
+      padding: 0.65rem 1rem;
+      border: 1px solid #9fe0c1;
+      border-radius: 0.4rem;
+      color: #101715;
+      background: #9fe0c1;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    :focus-visible { outline: 2px solid #f4ca8c; outline-offset: 3px; }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.8rem 1rem; }
+    .table-wrap { overflow-x: auto; border: 1px solid #3a4d44; border-radius: 0.65rem; }
+    table { width: 100%; border-collapse: collapse; background: #17221d; font-size: 0.9rem; }
+    th, td { padding: 0.55rem 0.8rem; text-align: left; vertical-align: top; }
+    thead { background: #21332a; }
+    tbody tr + tr { border-top: 1px solid #304239; }
+    tbody th { font-weight: 550; }
+    td { overflow-wrap: anywhere; }
+    .files th, .files td { white-space: nowrap; }
+    .files td:last-child { white-space: normal; }
+    .files th[scope="row"] { font-family: ui-monospace, monospace; }
+    [data-result="ok"] { color: #9fe0c1; }
+    [data-result="error"] { color: #f4bc98; }
+    textarea { box-sizing: border-box; width: 100%; margin-top: 0.75rem; font: inherit; }
+    .note { font-size: 0.9rem; }
+  </style>
+  <script src="./report.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Светоч — проверка хостинга</h1>
+      <p>Страница проверяет, какие файлы отдаёт хостинг и запускаются ли скрипты, WebAssembly и Python. Она также записывает возможности WebGL2 этого браузера.</p>
+      <p>Дождитесь окончания проверки, нажмите «Скопировать отчёт» и пришлите его автору.</p>
+      <div class="actions">
+        <button id="copy" type="button" disabled>Скопировать отчёт</button>
+        <!-- rc-spike -->
+        <span id="copy-status" role="status"></span>
+      </div>
+      <textarea id="report-text" rows="8" aria-label="Отчёт для ручного копирования" readonly hidden></textarea>
+      <p id="progress" role="status">Ожидание report.js. Если проверка не начинается, проверьте загрузку этого файла в браузере.</p>
+    </header>
+
+    <section aria-labelledby="files-title">
+      <h2 id="files-title">Файлы</h2>
+      <p class="note">Заявленный размер берётся из Content-Length. Фактический размер измеряется после декодирования ответа браузером. Время включает чтение ответа целиком.</p>
+      <div class="table-wrap" role="region" aria-labelledby="files-title" tabindex="0">
+        <table class="files">
+          <thead><tr>
+            <th scope="col">Файл</th><th scope="col">HTTP</th><th scope="col">Content-Type</th>
+            <th scope="col">Content-Encoding</th><th scope="col">Cache-Control</th>
+            <th scope="col">ETag</th><th scope="col">Last-Modified</th><th scope="col">Заявлено, Б</th>
+            <th scope="col">Получено, Б</th><th scope="col">Время, мс</th><th scope="col">Ошибка</th>
+          </tr></thead>
+          <tbody id="file-results"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="checks-title">
+      <h2 id="checks-title">Запуск кода</h2>
+      <div class="table-wrap" role="region" aria-labelledby="checks-title" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col">Проверка</th><th scope="col">Результат</th><th scope="col">Время, мс</th><th scope="col">Подробности</th>
+          </tr></thead>
+          <tbody id="code-results"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="environment-title">
+      <h2 id="environment-title">Окружение и WebGL2</h2>
+      <div class="table-wrap" role="region" aria-labelledby="environment-title" tabindex="0">
+        <table aria-labelledby="environment-title"><tbody id="environment"></tbody></table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
