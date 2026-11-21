@@ -1,62 +1,87 @@
 import type { RenderFrame } from "@app/dto/render-frame";
-import { choosePreset, GPU_BUDGET_MS, predictedFrame, type CalibrationSample } from "@app/engine/quality-calibration";
+import {
+  CALIBRATION_PRESETS, choosePreset, estimatePresetFrame, GPU_BUDGET_MS,
+  type CalibrationSample, type CalibrationSamples,
+} from "@app/engine/quality-calibration";
 import type { Clock } from "@app/ports/clock";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import type { RadianceRenderer } from "../radiance-renderer";
 
 const BUDGET_MS = 500;
+const PROBE_LIMIT_MS = 2 * GPU_BUDGET_MS;
 const REPETITIONS = 2;
 
-export class QualityCalibrator {
-  private sample: CalibrationSample | null = null;
+interface CalibrationResult {
+  readonly preset: LightingPreset | null;
+  readonly samples: CalibrationSamples;
+}
 
+export class QualityCalibrator {
   constructor(
-    private readonly renderer: RadianceRenderer,
+    private readonly renderer: Pick<RadianceRenderer, "render" | "measureBatch" | "validateTimers">,
     private readonly clock: Clock,
     private readonly pixels: (preset: LightingPreset) => number,
     private readonly configure: (preset: LightingPreset) => boolean,
   ) {}
 
-  get lastSample(): CalibrationSample | null { return this.sample; }
-
-  run(frame: RenderFrame, initial: LightingPreset, initialPixels: number, select: boolean): LightingPreset | null {
-    this.sample = null;
+  run(frame: RenderFrame, initial: LightingPreset, initialPixels: number, select: boolean): CalibrationResult {
     const deadline = this.clock.now() + BUDGET_MS;
+    const samples: Partial<Record<LightingPreset, CalibrationSample>> = {};
+    const first = this.measure(frame, initial, initialPixels, deadline, 0, select);
+    if (first) samples[initial] = first;
+
+    let active = initial;
+    let selected: LightingPreset | null = null;
+    if (select) {
+      const lookingHigher = first !== null && first.frameMs <= GPU_BUDGET_MS;
+      const direction = lookingHigher ? -1 : 1;
+      // Climb one tier at a time. A slow Medium rules out even measuring High.
+      try {
+        for (let i = CALIBRATION_PRESETS.indexOf(initial) + direction;
+          i >= 0 && i < CALIBRATION_PRESETS.length; i += direction) {
+          const preset = CALIBRATION_PRESETS[i];
+          const pixels = this.pixels(preset);
+          const forecast = estimatePresetFrame(samples, preset, pixels);
+          if (lookingHigher && forecast > PROBE_LIMIT_MS) break;
+          // Budget for configuring, warming up, and taking the additional samples.
+          if (this.clock.now() + Math.max(50, forecast * 8) >= deadline || !this.configure(preset)) {
+            if (lookingHigher) break;
+            continue;
+          }
+          active = preset;
+          const sample = this.measure(frame, preset, pixels, deadline, forecast, true);
+          if (!sample) break;
+          samples[preset] = sample;
+          const fits = sample.frameMs <= GPU_BUDGET_MS;
+          if (fits !== lookingHigher) break;
+        }
+      } finally {
+        const chosen = choosePreset(samples);
+        if (active === chosen || this.configure(chosen)) {
+          active = chosen;
+          selected = chosen;
+        }
+      }
+    }
+
+    const sample = samples[active];
+    if (sample && this.clock.now() + sample.frameMs * (REPETITIONS + 1) < deadline) {
+      this.renderer.validateTimers(frame, REPETITIONS, sample.frameMs);
+    }
+    return { preset: selected, samples };
+  }
+
+  private measure(
+    frame: RenderFrame, preset: LightingPreset, pixels: number, deadline: number, forecast: number, measureRc: boolean,
+  ): CalibrationSample | null {
+    if (this.clock.now() + forecast >= deadline) return null;
     this.renderer.render(frame);
-    if (!select) {
-      const frameMs = this.renderer.measureBatch(frame, false, REPETITIONS);
-      this.sample = { preset: initial, rcMs: null, frameMs, pixels: initialPixels };
-      if (this.clock.now() < deadline) this.renderer.validateTimers(frame, REPETITIONS, frameMs);
-      return null;
-    }
-
-    const rcMs = this.renderer.measureBatch(frame, true, REPETITIONS);
-    if (this.clock.now() + rcMs * 4 >= deadline) {
-      return rcMs > GPU_BUDGET_MS && this.configure("potato") ? "potato" : null;
-    }
+    if (this.clock.now() + forecast * (REPETITIONS + 1) >= deadline) return null;
     const frameMs = this.renderer.measureBatch(frame, false, REPETITIONS);
-    const first = { preset: initial, rcMs, frameMs, pixels: initialPixels };
-    this.sample = first;
-    if (this.clock.now() + frameMs * 3 < deadline) {
-      this.renderer.validateTimers(frame, REPETITIONS, frameMs);
-    }
-    const samples: CalibrationSample[] = [first];
-    const candidate = choosePreset(samples, this.pixels);
-    const trialMs = predictedFrame(first, candidate, this.pixels(candidate));
-    if (candidate !== initial && this.clock.now() + Math.max(50, trialMs * 8, frameMs * 4) < deadline
-        && this.configure(candidate)) {
-      this.renderer.render(frame);
-      const trialFrame = this.renderer.measureBatch(frame, false, REPETITIONS);
-      const trialRc = this.clock.now() + trialFrame * 3 < deadline
-        ? this.renderer.measureBatch(frame, true, REPETITIONS) : null;
-      const trial = { preset: candidate, frameMs: trialFrame, rcMs: trialRc, pixels: this.pixels(candidate) };
-      this.sample = trial;
-      samples.push(trial);
-    }
-
-    const chosen = choosePreset(samples, this.pixels);
-    if (this.configure(chosen)) return chosen;
-    if (this.configure(initial)) return initial;
-    return null;
+    if (!(frameMs > 0) || !Number.isFinite(frameMs)) return null;
+    const rc = measureRc && this.clock.now() + frameMs * (REPETITIONS + 1) < deadline
+      ? this.renderer.measureBatch(frame, true, REPETITIONS) : null;
+    const rcMs = rc !== null && rc > 0 && Number.isFinite(rc) ? rc : null;
+    return { preset, rcMs, frameMs, pixels };
   }
 }

@@ -1,5 +1,5 @@
 import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
-import { frameWork, GPU_BUDGET_MS, predictedFrame, type CalibrationSample } from "./quality-calibration";
+import { estimatePresetFrame, frameWork, GPU_BUDGET_MS, predictedFrame, type CalibrationSamples } from "./quality-calibration";
 
 export const QUALITY_STEPS = ["high", "medium", "low", "low", "potato"] as const;
 export type QualityStep = 0 | 1 | 2 | 3 | 4;
@@ -26,7 +26,7 @@ export interface QualityMetrics {
 export interface QualityPrediction {
   readonly pixels: number;
   readonly nextPixels: number;
-  readonly syncSample: CalibrationSample | null;
+  readonly samples: CalibrationSamples;
 }
 
 interface Promotion {
@@ -53,17 +53,22 @@ export function initialQuality(step: QualityStep, now: number): QualityState {
 }
 
 function promotionCost(step: QualityStep, next: QualityStep, gpuMs: number | null, input: QualityPrediction): number {
-  const { pixels, nextPixels, syncSample } = input;
+  const { pixels, nextPixels, samples } = input;
   const currentPreset = QUALITY_STEPS[step];
   const nextPreset = QUALITY_STEPS[next];
-  if (gpuMs !== null) {
-    const ratio = step === 3 ? nextPixels / pixels : frameWork(nextPreset, nextPixels) / frameWork(currentPreset, pixels);
-    return gpuMs * ratio;
+  const sample = samples[nextPreset];
+  const measured = sample ? predictedFrame(sample, nextPreset, nextPixels) : null;
+  // On the way from half to full DPR, keep the conservative area guard for live GPU times.
+  if (step === 3) {
+    const areaRatio = nextPixels / pixels;
+    if (gpuMs !== null) return Math.max(gpuMs * areaRatio, measured ?? 0);
+    if (sample?.pixels !== nextPixels) return estimatePresetFrame(samples, currentPreset, pixels) * areaRatio;
   }
-  if (!syncSample || !(syncSample.frameMs > 0)) return Infinity;
-  // Halving DPR changes only the backbuffer. Budget the full area ratio on the way up.
-  return step === 3 ? predictedFrame(syncSample, currentPreset, pixels) * nextPixels / pixels
-    : predictedFrame(syncSample, nextPreset, nextPixels);
+  if (measured !== null) return measured;
+  if (gpuMs !== null) {
+    return gpuMs * frameWork(nextPreset, nextPixels) / frameWork(currentPreset, pixels);
+  }
+  return estimatePresetFrame(samples, nextPreset, nextPixels);
 }
 
 export function qualityPolicy(state: QualityState, m: QualityMetrics, now: number, prediction: QualityPrediction): QualityState {

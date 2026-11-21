@@ -6,6 +6,8 @@ import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 
 const WARMUP_MS = 3000;
 const SAMPLE_CAPACITY = 65536;
+const LONG_FRAME_MULTIPLIER = 1.25;
+const TARGET_60_FRAME_MS = 16.7;
 
 interface BenchmarkScene {
   seekBenchmarkCamera(elapsedMs: number): void;
@@ -72,6 +74,8 @@ export class BenchmarkRun {
 
   summarize(refresh: RefreshInterval) {
     const source = "приблизительно (CPU/интервал)" as const;
+    const refreshSource = refresh.observed ? source : "приблизительно (предполагаемый период обновления)";
+    const target60ThresholdMs = LONG_FRAME_MULTIPLIER * Math.max(refresh.value, TARGET_60_FRAME_MS);
     return {
       durationSeconds: this.seconds,
       warmupSeconds: this.warmupMs / 1000,
@@ -84,9 +88,16 @@ export class BenchmarkRun {
         p99: this.frameIntervals.percentile(0.99),
       },
       longFrameShare: {
-        source: refresh.observed ? source : "приблизительно (предполагаемый период обновления)",
-        value: this.frameIntervals.shareAbove(1.25 * refresh.value),
-        thresholdMultiplier: 1.25,
+        source: refreshSource,
+        value: this.frameIntervals.shareAbove(LONG_FRAME_MULTIPLIER * refresh.value),
+        thresholdMultiplier: LONG_FRAME_MULTIPLIER,
+      },
+      longFrameShareTarget60: {
+        source: refreshSource,
+        value: this.frameIntervals.shareAbove(target60ThresholdMs),
+        thresholdMultiplier: LONG_FRAME_MULTIPLIER,
+        targetFrameIntervalMs: TARGET_60_FRAME_MS,
+        thresholdMs: target60ThresholdMs,
       },
       cpuP95Ms: { source, value: this.cpuTimes.percentile(0.95) },
       initialPreset: QUALITY_STEPS[this.initial],

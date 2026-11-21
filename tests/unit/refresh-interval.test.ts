@@ -103,7 +103,29 @@ test.each([false, true])("reports only real long frames at 120 Hz, with a missed
   expect(report.frameIntervalMs.p95).toBeCloseTo(9.3);
   expect(report.longFrameShare.thresholdMultiplier).toBe(1.25);
   expect(report.longFrameShare.value).toBe(missed ? 1 / report.sampleCount : 0);
+  expect(report.longFrameShareTarget60.value).toBe(0);
 });
+
+test.each([[1000 / 144, 1, 1 / 3], [1000 / 30, 0, 0]])(
+  "counts long frames for the display and target 60 FPS at a %s ms refresh period",
+  (refreshMs, displayShare, targetShare) => {
+    const bench = new BenchmarkRun(1, { seekBenchmarkCamera() {}, buildFrame() {} });
+    const frame = new RenderFrame(0, 0);
+    bench.start(0);
+    for (const time of [0, 13.875, 34.75, 62.5]) {
+      bench.buildFrame(frame, time);
+      bench.recordFrame(1, 0);
+    }
+    const report = bench.summarize({ value: refreshMs, observed: true });
+    expect(report.sampleCount).toBe(3);
+    expect(report.longFrameShare.value).toBe(displayShare);
+    expect(report.longFrameShareTarget60).toMatchObject({
+      value: targetShare,
+      targetFrameIntervalMs: 16.7,
+      thresholdMs: 1.25 * Math.max(refreshMs, 16.7),
+    });
+  },
+);
 
 test("labels the long-frame share as assumption-based when 144 Hz is GPU-bound from the first frame", () => {
   const report = runBenchmark([13.9, 13.82, 20.8, 27.8], false);

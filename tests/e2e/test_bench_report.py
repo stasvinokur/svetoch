@@ -25,6 +25,12 @@ def test_auto_benchmark_publishes_report(demo_url):
         assert report["refreshIntervalMs"]["value"] > 0
         assert 0 <= report["longFrameShare"]["value"] <= 1
         assert report["longFrameShare"]["thresholdMultiplier"] == 1.25
+        target60 = report["longFrameShareTarget60"]
+        assert target60["source"].startswith("приблизительно")
+        assert target60["targetFrameIntervalMs"] == 16.7
+        assert target60["thresholdMultiplier"] == 1.25
+        assert target60["thresholdMs"] == 1.25 * max(report["refreshIntervalMs"]["value"], 16.7)
+        assert 0 <= target60["value"] <= report["longFrameShare"]["value"]
         assert report["cpuP95Ms"]["value"] >= 0
 
         assert report["gpu"]["reliability"] in {"unavailable", "unverified", "unreliable", "reliable"}

@@ -2,12 +2,13 @@ import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/c
 import type { TimerReliability } from "../ports/frame-metrics";
 
 export const GPU_BUDGET_MS = 9;
-const TIERS: readonly LightingPreset[] = ["high", "medium", "low", "potato"];
+export const CALIBRATION_PRESETS = ["high", "medium", "low", "potato"] as const;
 const REFERENCE_PIXELS = 1920 * 1080;
-const REFERENCE_RC_SHARE = 2.8 / 4.65;
 const FULL_JFA_WORK = 0.35 + 3.63 + 0.29;
 const HALF_JFA_WORK = 0.24 + 0.86 + 0.07;
 const JFA_AREA_WORK = (FULL_JFA_WORK - HALF_JFA_WORK) / (1 - 0.25);
+const MEDIUM_RC_MS = 6.05;
+const LOW_RC_MS = 2.8;
 
 export function guessQuality(renderer: string, browser: string): { preset: LightingPreset; software: boolean } {
   const software = /swiftshader|llvmpipe|basic render driver|software rasterizer/i.test(renderer);
@@ -33,17 +34,17 @@ export interface CalibrationSample {
   readonly pixels: number;
 }
 
+export type CalibrationSamples = Readonly<Partial<Record<LightingPreset, CalibrationSample>>>;
+
 export function rcWork(config: { baseSpacing: number; count: number; jfaScale: number; upperPeriod: number }): number {
   const lower = Math.ceil(config.count / 2);
   const active = lower + (config.count - lower) / config.upperPeriod;
   const density = (4 / config.baseSpacing) ** 2;
-  const fullJfa = config.jfaScale === 1;
-  // UHD 730, Low and old Medium (Δ0=2). JFA fits a fixed cost plus SDF area.
+  // UHD 730: the JFA passes fit a fixed cost plus SDF area.
   const jfa = FULL_JFA_WORK - JFA_AREA_WORK * (1 - 1 / config.jfaScale ** 2);
-  // P6 per atlas and P7 per upper atlas, normalized to Low's probe density.
-  const trace = active * (fullJfa ? 3.94 / (5 * 4) : 1.04 / 4);
-  const merge = (active - 1) * (fullJfa ? 0.78 / (4 * 4) : 0.10 / 3);
-  return jfa + density * (trace + merge + 0.06); // P8 uses only the base grid.
+  const atlasWork = config.jfaScale === 1 ? (MEDIUM_RC_MS - FULL_JFA_WORK) / 5 : (LOW_RC_MS - HALF_JFA_WORK) / 4;
+  // P6–P8 grow sublinearly with probe density. The exponent fits the old Δ0=2 Medium.
+  return jfa + atlasWork * active * density ** 0.75;
 }
 
 function outputWork(pixels: number): number {
@@ -51,15 +52,16 @@ function outputWork(pixels: number): number {
   return 1.21 + 0.01 + 0.56 + pixels / REFERENCE_PIXELS;
 }
 
-const REFERENCE_REST = rcWork(LIGHTING_PRESETS.low) * (1 / REFERENCE_RC_SHARE - 1);
+// Reserve two thirds for RC when only the whole frame is known, for conservative promotions.
+const REFERENCE_REST = LOW_RC_MS / 2;
 const REFERENCE_OUTPUT = outputWork(REFERENCE_PIXELS);
 
 export function frameWork(preset: LightingPreset, pixels: number): number {
-  // For live total GPU timings, reserve the larger RC share from the Low sync run.
   return rcWork(LIGHTING_PRESETS[preset]) + REFERENCE_REST * outputWork(pixels) / REFERENCE_OUTPUT;
 }
 
 export function predictedFrame(sample: CalibrationSample, preset: LightingPreset, pixels: number): number {
+  if (sample.preset === preset && sample.pixels === pixels) return sample.frameMs;
   if (sample.rcMs === null) return sample.frameMs * frameWork(preset, pixels) / frameWork(sample.preset, sample.pixels);
   const rc = Math.min(sample.rcMs, sample.frameMs);
   const rest = sample.frameMs - rc;
@@ -67,15 +69,26 @@ export function predictedFrame(sample: CalibrationSample, preset: LightingPreset
     + rest * outputWork(pixels) / outputWork(sample.pixels);
 }
 
-export function choosePreset(samples: readonly CalibrationSample[], pixels: (preset: LightingPreset) => number): LightingPreset {
-  for (let i = 0; i < TIERS.length; i++) {
-    const preset = TIERS[i];
-    const exact = samples.find((sample) => sample.preset === preset);
-    const nearest = exact ?? samples.reduce<CalibrationSample | undefined>((best, sample) => {
-      if (sample.rcMs === null) return best;
-      return !best || Math.abs(TIERS.indexOf(sample.preset) - i) < Math.abs(TIERS.indexOf(best.preset) - i) ? sample : best;
-    }, undefined);
-    if (nearest && predictedFrame(nearest, preset, pixels(preset)) <= GPU_BUDGET_MS) return preset;
+export function estimatePresetFrame(samples: CalibrationSamples, preset: LightingPreset, pixels: number): number {
+  const exact = samples[preset];
+  if (exact) return predictedFrame(exact, preset, pixels);
+
+  const index = CALIBRATION_PRESETS.indexOf(preset);
+  let nearest: CalibrationSample | undefined;
+  let distance = Infinity;
+  for (let i = 0; i < CALIBRATION_PRESETS.length; i++) {
+    const sample = samples[CALIBRATION_PRESETS[i]];
+    if (sample && Math.abs(index - i) < distance) {
+      nearest = sample;
+      distance = Math.abs(index - i);
+    }
+  }
+  return nearest ? predictedFrame(nearest, preset, pixels) : Infinity;
+}
+
+export function choosePreset(samples: CalibrationSamples): LightingPreset {
+  for (const preset of CALIBRATION_PRESETS) {
+    if ((samples[preset]?.frameMs ?? Infinity) <= GPU_BUDGET_MS) return preset;
   }
   return "potato";
 }

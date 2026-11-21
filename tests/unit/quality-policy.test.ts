@@ -10,7 +10,7 @@ const overload = { ...base, gpuP95: 12, frameP95: 21 };
 const headroom = { ...base, gpuP95: 4 };
 const pixels = 1920 * 1080;
 const prediction: QualityPrediction = {
-  pixels, nextPixels: pixels, syncSample: { preset: "low", rcMs: 2.8, frameMs: 4.65, pixels },
+  pixels, nextPixels: pixels, samples: { low: { preset: "low", rcMs: 2.8, frameMs: 4.65, pixels } },
 };
 
 function replay(initial: QualityState, recorded: readonly (readonly [number, QualityMetrics])[], cost = prediction) {
@@ -49,6 +49,38 @@ test("a strong GPU on Low still promotes with 1.2 ms p95", () => {
   const fast = { ...headroom, gpuP95: 1.2 };
   const recorded = Array.from({ length: 22 }, (_, i) => [i * 250, fast] as const);
   expect(replay(initialQuality(2, 0), recorded).changes).toEqual([[5000, 1]]);
+});
+
+test.each([4, null])("promotes Medium to High on the measured 9 ms cost with GPU p95 %s", (gpuP95) => {
+  const medium = { preset: "medium", rcMs: 3.2, frameMs: 3.6, pixels } as const;
+  const high = { preset: "high", rcMs: 8.5, frameMs: 9, pixels } as const;
+  const fast = { ...base, gpuP95 };
+  const wait = gpuP95 === null ? 10000 : 5000;
+  const recorded = [[0, fast], [wait - 1, fast], [wait, fast]] as const;
+  expect(replay(initialQuality(1, 0), recorded, { pixels, nextPixels: pixels, samples: { medium } }).changes).toEqual([]);
+  expect(replay(initialQuality(1, 0), recorded, {
+    pixels, nextPixels: pixels, samples: { medium, high },
+  }).changes).toEqual([[wait, 0]]);
+});
+
+test.each([1.2, null])("blocks promotion on a measured over-budget High even with GPU p95 %s", (gpuP95) => {
+  const medium = { preset: "medium", rcMs: 1, frameMs: 1.6, pixels } as const;
+  const high = { preset: "high", rcMs: 8.5, frameMs: 9.1, pixels } as const;
+  const fast = { ...base, gpuP95 };
+  const wait = gpuP95 === null ? 10000 : 5000;
+  const recorded = [[0, fast], [wait, fast]] as const;
+  expect(replay(initialQuality(1, 0), recorded, { pixels, nextPixels: pixels, samples: { medium } }).changes).toEqual([[wait, 0]]);
+  expect(replay(initialQuality(1, 0), recorded, {
+    pixels, nextPixels: pixels, samples: { medium, high },
+  }).changes).toEqual([]);
+});
+
+test.each([5.2, null])("UHD 730 stays on measured Medium without going to High with GPU p95 %s", (gpuP95) => {
+  const medium = { preset: "medium", rcMs: 6.05, frameMs: 7.9, pixels } as const;
+  const uhd = { ...base, gpuP95 };
+  const recorded = Array.from({ length: 241 }, (_, i) => [i * 250, uhd] as const);
+  const cost = { ...prediction, samples: { ...prediction.samples, medium } };
+  expect(replay(initialQuality(1, 0), recorded, cost).changes).toEqual([]);
 });
 
 test("an over-budget forecast restarts the promotion timer even while GPU p95 is below 6 ms", () => {
@@ -104,10 +136,10 @@ test("requires ten seconds of interval headroom and a thirty-second wait after d
 test("without timers, fast intervals allow promotion only when the sync forecast fits", () => {
   const fast = { ...base, gpuP95: null };
   const recorded = [[0, fast], [10000, fast]] as const;
-  const slowSync = { ...prediction, syncSample: { preset: "low", rcMs: null, frameMs: 5.2, pixels } } as const;
+  const slowSync = { ...prediction, samples: { low: { preset: "low", rcMs: null, frameMs: 5.2, pixels } } } as const;
   expect(replay(initialQuality(2, 0), recorded, prediction).changes).toEqual([[10000, 1]]);
   expect(replay(initialQuality(2, 0), recorded, slowSync).changes).toEqual([]);
-  expect(replay(initialQuality(2, 0), recorded, { ...prediction, syncSample: null }).changes).toEqual([]);
+  expect(replay(initialQuality(2, 0), recorded, { ...prediction, samples: {} }).changes).toEqual([]);
 });
 
 test("distinguishes the Potato frame cap from actual refresh headroom", () => {

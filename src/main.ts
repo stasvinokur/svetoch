@@ -2,7 +2,7 @@ import { InputAction } from "@app/dto/input-state";
 import { RenderFrame } from "@app/dto/render-frame";
 import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
 import { actionForCode } from "@app/engine/key-bindings";
-import { guessQuality } from "@app/engine/quality-calibration";
+import { guessQuality, type CalibrationSamples } from "@app/engine/quality-calibration";
 import { initialQuality, parsePreset, presetStep, QUALITY_STEPS, qualityPolicy, type QualityStep } from "@app/engine/quality-policy";
 import type { RefreshInterval } from "@app/engine/refresh-interval";
 import { XRay } from "@app/engine/xray";
@@ -200,6 +200,7 @@ function startRadiance(
   const zoneHud = game && !recording ? new ZoneHud(screen.stage) : null;
   if (game && !recording) consoleOpen = mountPythonConsole(screen, hud, game);
   let quality = initialQuality(step, clock.now());
+  let calibrationSamples: CalibrationSamples = {};
   let active = false;
   let hasFrame = false;
   let prepared = legacySync;
@@ -246,7 +247,10 @@ function startRadiance(
       return false;
     }
     if (next !== step) bench?.recordChange(next);
-    if (byte !== forceByte && auto && !bench?.completed) prepared = false;
+    if (byte !== forceByte) {
+      calibrationSamples = {};
+      if (auto && !bench?.completed) prepared = false;
+    }
     step = next;
     forceByte = byte;
     hud.setQuality(QUALITY_STEPS[step], step);
@@ -269,8 +273,9 @@ function startRadiance(
     try {
       if (auto || renderer.timerReliability === "unverified") {
         loop.stop();
-        const selected = calibrator.run(frame, QUALITY_STEPS[step], canvas.width * canvas.height, selectAtStartup);
-        if (selected) cache.write(selected);
+        const result = calibrator.run(frame, QUALITY_STEPS[step], canvas.width * canvas.height, selectAtStartup);
+        calibrationSamples = { ...calibrationSamples, ...result.samples };
+        if (result.preset) cache.write(result.preset);
       }
     } catch (error) {
       console.warn(error);
@@ -363,7 +368,7 @@ function startRadiance(
         const next = qualityPolicy(quality, snapshot, now, {
           pixels: canvas.width * canvas.height,
           nextPixels: pixelsFor(QUALITY_STEPS[higher], higher === 3),
-          syncSample: calibrator.lastSample,
+          samples: calibrationSamples,
         });
         quality = next.step === step || applyStep(next.step, forceByte) ? next : initialQuality(step, now);
       } else if (quality.overSince !== null || quality.underSince !== null) {
