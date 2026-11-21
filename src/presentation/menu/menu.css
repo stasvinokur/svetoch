@@ -77,3 +77,8 @@ main:fullscreen {
 }
 
 main:fullscreen header { display: none; }
+
+.touch-device .game-menu button,
+.touch-device .game-menu select { min-height: 44px; touch-action: manipulation; }
+
+.touch-device .game-menu label:has(input) { min-height: 44px; }

@@ -41,3 +41,10 @@
 }
 
 .zone-finish button:hover { background: #29435a; }
+
+.touch-device .zone-hud button,
+.touch-device .zone-finish button {
+  min-width: 44px;
+  min-height: 44px;
+  touch-action: none;
+}

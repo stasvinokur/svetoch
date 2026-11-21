@@ -3,12 +3,14 @@ import type { ScriptSnapshot } from "@app/dto/script-snapshot";
 import { RenderFrame } from "@app/dto/render-frame";
 import { AdaptiveQuality } from "@app/engine/adaptive-quality";
 import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
+import { CombinedInput } from "@app/engine/combined-input";
 import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
 import { GameSession, type SessionEvent } from "@app/engine/game-session";
 import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality, type CalibrationSamples } from "@app/engine/quality-calibration";
 import { parsePreset, presetStep, QUALITY_STEPS, type QualityStep } from "@app/engine/quality-policy";
 import type { RefreshInterval } from "@app/engine/refresh-interval";
+import { isSlowOnPotato } from "@app/engine/touch-policy";
 import { XRay } from "@app/engine/xray";
 import { drawXRayLights, XRAY_LIGHT_COUNT } from "@app/engine/xray-lights";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
@@ -38,6 +40,8 @@ import { PerformanceClock } from "@infra/browser/performance-clock";
 import { QualityCache } from "@infra/browser/quality-cache";
 import { RafScheduler } from "@infra/browser/raf-scheduler";
 import { SandboxPointerInput } from "@infra/browser/sandbox-pointer-input";
+import { TouchInput } from "@infra/browser/touch-input";
+import { TouchMode } from "@infra/browser/touch-mode";
 import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer, type RadianceScene } from "@infra/webgl2/radiance-renderer";
 import { measureBenchmarkGpu } from "@infra/webgl2/rc/benchmark-report";
@@ -52,6 +56,7 @@ import { ZoneHud } from "@ui/hud/zone-hud";
 import { GameMenu } from "@ui/menu/game-menu";
 import { SandboxHud } from "@ui/sandbox-hud";
 import { TitleScreen } from "@ui/title/title-screen";
+import { TouchControls } from "@ui/touch/touch-controls";
 import { XRayPanel } from "@ui/xray/xray-panel";
 import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
 import zoneMaterials from "../assets/zones/zone1/material.png?url&no-inline";
@@ -121,11 +126,7 @@ declare global {
   }
 }
 
-const build = window.__SVETOCH_BUILD__;
-const buildVersion = build?.version ?? version;
-const buildId = benchmarkBuildId(buildVersion, build);
-
-function startCore(screen: DemoScreen, context: GlContext): void {
+function startCore(screen: DemoScreen, context: GlContext, startup: StartupGuard): void {
   const { canvas } = screen;
   screen.controls.textContent = "A / D или ← / → — ходьба · W, ↑ или пробел — прыжок";
   const frame = new RenderFrame(16, 8);
@@ -134,7 +135,10 @@ function startCore(screen: DemoScreen, context: GlContext): void {
   renderer.onStateChange(screen.onStateChange);
   const scene = new DemoScene(new KeyboardPointerInput(canvas));
   const scheduler = new RafScheduler();
-  new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame).start();
+  const loop = new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame,
+    () => { if (startup.pending && context.canRender) startup.complete(); });
+  startup.stop = () => loop.stop();
+  loop.start();
 }
 
 function mountPythonConsole(
@@ -219,14 +223,29 @@ function mountPythonConsole(
   };
 }
 
-function startRadiance(
-  screen: DemoScreen, context: GlContext, params: URLSearchParams, zone: LoadedZone | null,
-  audio: AudioOutput | null, title: TitleScreen | null, route?: readonly RouteTourSegment[],
-): void {
+interface RadianceStartup {
+  readonly screen: DemoScreen;
+  readonly context: GlContext;
+  readonly params: URLSearchParams;
+  readonly zone: LoadedZone | null;
+  readonly audio: AudioOutput | null;
+  readonly title: TitleScreen | null;
+  readonly route: readonly RouteTourSegment[] | undefined;
+  readonly session: GameSession;
+  readonly syncSessionAudio: () => void;
+  readonly touchMode: TouchMode;
+  readonly startup: StartupGuard;
+  readonly buildVersion: string;
+  readonly buildId: string;
+}
+
+function startRadiance({
+  screen, context, params, zone, audio, title, route, session, syncSessionAudio, touchMode, startup, buildVersion, buildId,
+}: RadianceStartup): void {
   const { canvas } = screen;
   const rendererName = context.capabilities.renderer;
   const browser = navigator.userAgent;
-  const guess = guessQuality(rendererName, browser);
+  const guess = guessQuality(rendererName, browser, touchMode.active);
   const cache = new QualityCache(rendererName, `${buildVersion}:${buildId}${zone ? ":zone" : ""}`);
   if (params.get("qreset") === "1") cache.clear();
   const benchMode = params.get("bench");
@@ -238,7 +257,9 @@ function startRadiance(
   const useAuto = forced === null && !legacySync;
   session.handle(useAuto ? "quality-auto" : "quality-fixed");
   let selectAtStartup = useAuto && cached === null;
-  let step = presetStep(forced ?? cached ?? (legacySync ? "medium" : guess.preset));
+  // Reuse a calibrated higher tier after drawing the first frame at a mobile-friendly tier.
+  let deferredPreset = touchMode.active && cached && presetStep(cached) < presetStep("low") ? cached : null;
+  let step = presetStep(forced ?? (deferredPreset ? guess.preset : cached) ?? (legacySync ? "medium" : guess.preset));
   let forceByte = params.get("fmt") === "8";
   const seed = recording ? 20261121 : readInteger(params, "seed", 20261121, 0, 0xffffffff);
   const extraLights = recording ? 19 : readInteger(params, "lights", 0, 0, MAX_EXTRA_LIGHTS);
@@ -247,8 +268,10 @@ function startRadiance(
   let consolePanel: ReturnType<typeof mountPythonConsole> | undefined;
   const overlaysAvailable = (): boolean => session.overlaysAvailable;
   let credits: CreditsOverlay | undefined;
-  const input = zone && !recording ? new KeyboardPointerInput(canvas,
+  const keyboard = zone && !recording ? new KeyboardPointerInput(canvas,
     () => !session.gameInput, (target) => target instanceof Element && !!credits?.contains(target)) : null;
+  const touchInput = keyboard ? new TouchInput() : null;
+  const input = keyboard && touchInput ? new CombinedInput(keyboard, touchInput) : null;
   let game = zone ? new ZoneScene(zone, player, input, seed, recording ? route?.[0].seconds ?? seconds : 0,
     creditsDuration) : null;
   const sandbox = game ? null
@@ -333,6 +356,13 @@ function startRadiance(
   let hasFrame = false;
   let prepared = legacySync;
   let published = false;
+  let touch: TouchControls | undefined;
+  let slowSince: number | undefined;
+
+  function syncTouch(): void {
+    const creditsActive = game?.credits && game.credits.phase !== "waiting";
+    touch?.show(touchMode.active && session.gameInput && !session.zoneFinished && !creditsActive && !xray.isOpen);
+  }
 
   const fixedStep = new FixedStep();
   const buildLiveFrame = (destination: RenderFrame, alpha: number): void => {
@@ -345,12 +375,17 @@ function startRadiance(
       if (bench.buildFrame(destination, time)) renderer.resetGpuSamples();
     } : buildLiveFrame,
     () => {
-      if (!session.render) return;
+      if (!session.render || startup.failed) return;
+      if (startup.pending) {
+        if (!context.canRender) return;
+        startup.complete();
+      }
       hasFrame = true;
       if (game?.progress.finished && !session.zoneFinished) updateSession("zone-finished");
       hud.countFrame();
       hints?.position(frame);
       credits?.update(game?.credits, !consolePanel?.isOpen() && !xray.isOpen);
+      if (touch) syncTouch();
       if (bench) {
         bench.recordFrame(metrics.cpuMs, frame.emitterCount, game?.crystals.activeCount ?? 0);
         if (bench.completed) loop.stop();
@@ -362,9 +397,12 @@ function startRadiance(
     },
     { clock, metrics },
   );
+  const stopStartup = startup.stop;
+  startup.stop = () => { loop.stop(); touch?.show(false); stopStartup?.(); };
   loop.setSimulationPaused(!session.simulation);
 
   function resetQualityAfterPause(): void {
+    slowSince = undefined;
     metrics.resetCadence();
     renderer.resetGpuSamples();
     quality.startWindow(clock.now());
@@ -376,10 +414,11 @@ function startRadiance(
     syncSessionAudio();
     loop.setSimulationPaused(!session.simulation);
     if (freshWindow) resetQualityAfterPause();
+    if (touch) syncTouch();
   }
 
   function syncLoop(): void {
-    if (session.render && !bench?.completed) loop.start();
+    if (!startup.failed && session.render && !bench?.completed) loop.start();
     else loop.stop();
   }
 
@@ -402,6 +441,7 @@ function startRadiance(
   const resize = () => {
     size = canvasResolution(width, height, recording ? 1 : window.devicePixelRatio, QUALITY_STEPS[step], step === 3);
     if (size.width === canvas.width && size.height === canvas.height) return;
+    slowSince = undefined;
     renderer.resize(size.width, size.height);
     metrics.resetCadence();
     renderer.resetGpuSamples();
@@ -426,6 +466,7 @@ function startRadiance(
       if (session.autoQuality && !bench?.completed) prepared = false;
     }
     step = next;
+    slowSince = undefined;
     forceByte = byte;
     hud.format.value = byte ? "8" : "auto";
     hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
@@ -446,6 +487,10 @@ function startRadiance(
 
   const prepare = () => {
     try {
+      if (deferredPreset) {
+        selectAtStartup = !applyStep(presetStep(deferredPreset), forceByte);
+        deferredPreset = null;
+      }
       if (session.autoQuality || renderer.timerReliability === "unverified") {
         loop.stop();
         const result = calibrator.run(frame, QUALITY_STEPS[step], canvas.width * canvas.height, selectAtStartup);
@@ -539,7 +584,7 @@ function startRadiance(
   };
 
   const refresh = () => {
-    if (!session.tabVisible) return;
+    if (startup.failed || !session.tabVisible) return;
     if (session.calibration && hasFrame && !prepared) prepare();
     if (session.render && hasFrame && prepared && title && session.awaitingStart) {
       title.dismiss();
@@ -550,6 +595,11 @@ function startRadiance(
     const publishBenchmark = session.render && bench?.completed && !published;
     const snapshot = session.render || xray.isOpen
       ? metrics.snapshot(now, renderer.timerReliability === "reliable") : null;
+    if (touch && touchMode.active && prepared && session.gameInput && !session.zoneFinished
+        && !xray.isOpen && isSlowOnPotato(QUALITY_STEPS[step], snapshot?.frameP50 ?? null)) {
+      slowSince ??= now;
+      if (now - slowSince >= 1500) touch.warnSlow();
+    } else slowSince = undefined;
     if (publishBenchmark && snapshot) publish(bench, snapshot.refreshInterval);
     if (prepared && !bench?.completed && session.quality && snapshot) {
       const higher = Math.max(0, step - 1) as QualityStep;
@@ -673,6 +723,7 @@ function startRadiance(
     if (applyStep(presetStep(preset), forceByte)) {
       updateSession("quality-fixed");
       selectAtStartup = false;
+      deferredPreset = null;
       legacyBenchmark?.restart();
     }
     hud.setQuality(QUALITY_STEPS[step], step, session.autoQuality);
@@ -763,6 +814,21 @@ function startRadiance(
       (open) => updateSession(open ? "console-opened" : "console-closed"), scriptSnapshot, applyScript, resetScript);
     credits = new CreditsOverlay(screen.stage, creditsContent, skipCredits, () => chooseZone("zone1"),
       () => xray.showView("final"), () => consolePanel?.open());
+    if (touchInput) {
+      const syncTouchMode = (active: boolean): void => {
+        screen.main.classList.toggle("touch-device", active);
+        if (active && !touch) {
+          touch = new TouchControls(screen.stage, touchInput, (event) => { if (event.isTrusted) audio?.start(); });
+        }
+        syncTouch();
+      };
+      touchMode.onChange = syncTouchMode;
+      syncTouchMode(touchMode.active);
+      window.addEventListener("blur", touchInput.clear);
+      const preventTouchMenu = (event: MouseEvent): void => { if (touchMode.active) event.preventDefault(); };
+      canvas.addEventListener("contextmenu", preventTouchMenu);
+      zoneHud.panel.addEventListener("contextmenu", preventTouchMenu);
+    }
     menu.mountToggle(zoneHud.panel);
     zoneHud.addSeparators();
     menu.mute.addEventListener("change", () => zoneAudio?.setMuted(menu.mute.checked));
@@ -830,6 +896,10 @@ function startRadiance(
   resize();
   scheduler.setPotatoCap(step === 4);
   renderer.onStateChange((state) => {
+    if (startup.pending && state === "failed" && context.failureSource === "render") {
+      startup.fail("Ошибка рендера WebGL 2 при запуске.");
+      return;
+    }
     updateSession(rendererEvent(state, context.failureSource));
     if (state === "failed") {
       title?.dismiss();
@@ -862,37 +932,6 @@ function startRadiance(
   window.setInterval(refresh, 250);
 }
 
-const params = new URLSearchParams(window.location.search);
-// Keep the existing sprite-renderer recovery probe and expose GI recovery via ?sandbox&lose=1.
-const core = params.get("demo") === "core" || window.location.search === "?lose=1";
-const sandbox = params.has("sandbox");
-const screen = new DemoScreen(formatVersion(buildVersion), core ? "core" : sandbox ? "sandbox" : "zone");
-const hasZone = !core && !sandbox;
-const benchMode = params.get("bench");
-const audio = hasZone && benchMode !== "auto" && parsePreset(benchMode) === null
-  ? new GestureAudioOutput(async (context, players) => {
-    const { BrowserAudioOutput } = await import("@infra/webaudio/browser-audio-output");
-    return new BrowserAudioOutput(context, players);
-  }) : null;
-audio?.setTrack(params.get("zone") === "zone4" || params.get("music") === "dawn" ? "dawn" : "cave");
-const session = new GameSession();
-if (document.hidden) session.handle("tab-hidden");
-const title = audio && !params.has("bench") && params.get("lose") !== "1" && params.get("skipintro") !== "1"
-  ? new TitleScreen(screen, formatVersion(buildVersion), () => {
-    session.handle("start-requested");
-    syncSessionAudio();
-    audio.start(true);
-  }) : null;
-if (title) session.handle("title-shown");
-let audioAllowed = true;
-function syncSessionAudio(): void {
-  if (audioAllowed === session.sound) return;
-  audioAllowed = session.sound;
-  if (audioAllowed) audio?.resume();
-  else audio?.pause();
-}
-syncSessionAudio();
-
 function rendererEvent(state: RendererState, failure: GlContext["failureSource"]): SessionEvent {
   if (state === "active") return "context-restored";
   if (state === "suspended") return "context-lost";
@@ -911,54 +950,169 @@ function showRenderRetry(screen: DemoScreen, retryRender: () => void): void {
   retry.focus({ preventScroll: true });
 }
 
-async function start(context: GlContext): Promise<void> {
-  let loadingZone = hasZone;
-  const onVisibility = (): void => {
-    session.handle(document.hidden ? "tab-hidden" : "tab-visible");
-    syncSessionAudio();
+class StartupGuard {
+  pending = true;
+  failed = false;
+  stop?: () => void;
+
+  constructor() {
+    window.addEventListener("error", this.onError);
+    window.addEventListener("unhandledrejection", this.onRejection);
+  }
+
+  complete(): void {
+    if (!this.pending) return;
+    this.pending = false;
+    this.stop = undefined;
+    window.removeEventListener("error", this.onError);
+    window.removeEventListener("unhandledrejection", this.onRejection);
+  }
+
+  fail(reason: string, error?: unknown): void {
+    if (!this.pending) return;
+    const stop = this.stop;
+    this.failed = true;
+    this.complete();
+    if (error !== undefined) console.error(error);
+
+    const screen = document.createElement("section");
+    screen.className = "startup-failure";
+    screen.setAttribute("aria-labelledby", "startup-failure-title");
+    const card = document.createElement("div");
+    const title = document.createElement("h1");
+    title.id = "startup-failure-title";
+    title.textContent = "Не удалось запустить «Светоч» на этом устройстве";
+    const detail = document.createElement("p");
+    detail.textContent = reason;
+    const advice = document.createElement("p");
+    advice.textContent = "Попробуйте Chrome или Firefox на ПК";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "Повторить";
+    retry.addEventListener("click", () => window.location.reload());
+    card.append(title, detail, advice, retry);
+    screen.append(card);
+    document.body.append(screen);
+    const main = document.querySelector<HTMLElement>("body > main");
+    if (main) main.hidden = true;
+    retry.focus({ preventScroll: true });
+    stop?.();
+  }
+
+  private readonly onError = (event: ErrorEvent): void => {
+    this.fail("Ошибка во время запуска игры.", event.error ?? event.message);
   };
-  onVisibility();
-  document.addEventListener("visibilitychange", onVisibility);
-  const disconnect = context.onStateChange((state) => {
-    session.handle(rendererEvent(state, context.failureSource));
-    syncSessionAudio();
-  });
-  try {
-    const route = loadingZone && benchMode === "auto" && params.get("zone") === "route"
-      ? planRouteTour(await Promise.all(PLAYABLE_ZONES.map(loadPlayableZone)),
-        readInteger(params, "seconds", 60, 1, 60))
-      : undefined;
-    const zone = route?.[0].zone ?? (loadingZone
-      ? await loadPlayableZone(parsePlayableZone(params.get("zone"))) : null);
-    loadingZone = false;
-    if (core) startCore(screen, context);
-    else startRadiance(screen, context, params, zone, audio, title, route);
-    if (!title?.visible && context.canRender) screen.canvas.focus({ preventScroll: true });
-    if (params.get("lose") === "1") context.debugLoseContext();
-  } catch (error) {
-    title?.dismiss();
-    audio?.pause();
-    context.resources.destroy();
-    console.error(error);
-    if (loadingZone) screen.showError("Не удалось загрузить пещеру.");
-    else showRenderRetry(screen, () => window.location.reload());
-  } finally {
-    disconnect();
-    document.removeEventListener("visibilitychange", onVisibility);
-  }
+
+  private readonly onRejection = (event: PromiseRejectionEvent): void => {
+    this.fail("Не удалось завершить запуск игры.", event.reason);
+  };
 }
 
-function boot(): void {
-  const context = GlContext.create(screen.canvas);
-  if (context) {
-    if (hasZone && !title) screen.controls.textContent = "Загрузка пещеры…";
-    void start(context);
-  } else {
-    title?.dismiss();
-    audio?.pause();
-    screen.showWebglUnavailable();
+function initialize(startup: StartupGuard): void {
+  const build = window.__SVETOCH_BUILD__;
+  const buildVersion = build?.version ?? version;
+  const buildId = benchmarkBuildId(buildVersion, build);
+  const params = new URLSearchParams(window.location.search);
+  // Keep the existing sprite-renderer recovery probe and expose GI recovery via ?sandbox&lose=1.
+  const core = params.get("demo") === "core" || window.location.search === "?lose=1";
+  const sandbox = params.has("sandbox");
+  const screen = new DemoScreen(formatVersion(buildVersion), core ? "core" : sandbox ? "sandbox" : "zone");
+  const hasZone = !core && !sandbox;
+  const touchMode = new TouchMode();
+  const updateLayout = (active: boolean): void => { screen.main.classList.toggle("touch-device", active); };
+  touchMode.onChange = updateLayout;
+  updateLayout(touchMode.active);
+
+  const benchMode = params.get("bench");
+  const audio = hasZone && benchMode !== "auto" && parsePreset(benchMode) === null
+    ? new GestureAudioOutput(async (context, players) => {
+      const { BrowserAudioOutput } = await import("@infra/webaudio/browser-audio-output");
+      return new BrowserAudioOutput(context, players);
+    }) : null;
+  audio?.setTrack(params.get("zone") === "zone4" || params.get("music") === "dawn" ? "dawn" : "cave");
+  const session = new GameSession();
+  if (document.hidden) session.handle("tab-hidden");
+  const title = audio && !params.has("bench") && params.get("lose") !== "1" && params.get("skipintro") !== "1"
+    ? new TitleScreen(screen, formatVersion(buildVersion), () => {
+      session.handle("start-requested");
+      syncSessionAudio();
+      audio.start(true);
+    }) : null;
+  if (title) session.handle("title-shown");
+  let audioAllowed = true;
+  function syncSessionAudio(): void {
+    if (audioAllowed === session.sound) return;
+    audioAllowed = session.sound;
+    if (audioAllowed) audio?.resume();
+    else audio?.pause();
   }
+  syncSessionAudio();
+  startup.stop = () => { title?.dismiss(); audio?.pause(); };
+
+  async function start(context: GlContext): Promise<void> {
+    let loadingZone = hasZone;
+    const onVisibility = (): void => {
+      session.handle(document.hidden ? "tab-hidden" : "tab-visible");
+      syncSessionAudio();
+    };
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    const disconnect = context.onStateChange((state) => {
+      session.handle(rendererEvent(state, context.failureSource));
+      syncSessionAudio();
+    });
+    try {
+      const route = loadingZone && benchMode === "auto" && params.get("zone") === "route"
+        ? planRouteTour(await Promise.all(PLAYABLE_ZONES.map(loadPlayableZone)),
+          readInteger(params, "seconds", 60, 1, 60))
+        : undefined;
+      const zone = route?.[0].zone ?? (loadingZone
+        ? await loadPlayableZone(parsePlayableZone(params.get("zone"))) : null);
+      if (startup.failed) return;
+      loadingZone = false;
+      if (core) startCore(screen, context, startup);
+      else startRadiance({ screen, context, params, zone, audio, title, route, session, syncSessionAudio,
+        touchMode, startup, buildVersion, buildId });
+      if (!title?.visible && context.canRender) screen.canvas.focus({ preventScroll: true });
+      if (params.get("lose") === "1") context.debugLoseContext();
+    } catch (error) {
+      startup.fail(loadingZone ? "Не удалось загрузить данные пещеры."
+        : "Не удалось подготовить ресурсы WebGL 2.", error);
+      context.resources.destroy();
+    } finally {
+      disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+  }
+
+  function boot(): void {
+    if (startup.failed) return;
+    try {
+      const context = GlContext.create(screen.canvas);
+      if (context) {
+        if (hasZone && !title) screen.controls.textContent = "Загрузка пещеры…";
+        void start(context);
+        return;
+      }
+      // GlContext.create returns null both for unavailable WebGL and for a throwing getContext.
+      // Probe only on failure so the startup screen can distinguish the exception.
+      screen.canvas.getContext("webgl2");
+      title?.dismiss();
+      audio?.pause();
+      screen.showWebglUnavailable();
+      startup.complete();
+    } catch (error) {
+      startup.fail("Ошибка при создании контекста WebGL 2.", error);
+    }
+  }
+
+  if (title) window.requestAnimationFrame(() => { window.setTimeout(boot, 0); });
+  else boot();
 }
 
-if (title) window.requestAnimationFrame(() => { window.setTimeout(boot, 0); });
-else boot();
+const startup = new StartupGuard();
+try {
+  initialize(startup);
+} catch (error) {
+  startup.fail("Ошибка при подготовке игрового экрана.", error);
+}

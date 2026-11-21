@@ -88,3 +88,15 @@
 
   :has(> .python-console:not([hidden])) > .xray-panel { max-height: calc(48% - 0.5rem); }
 }
+
+.touch-device .python-console:not([hidden]) {
+  inset: 0 auto auto 0;
+  width: 100%;
+  max-height: 100%;
+  height: 100%;
+  overflow: auto;
+  grid-template-rows: auto auto minmax(2.5rem, 1fr) auto auto;
+}
+
+.touch-device .python-console button { min-height: 44px; touch-action: manipulation; }
+.touch-device .python-console textarea { min-height: 44px; font-size: 16px; }

@@ -151,3 +151,44 @@ canvas[hidden] { display: none; }
 
 .zone-finish h2 { margin: 0; }
 .zone-finish p { margin: 0.5rem 0 0; }
+
+body:has(> .touch-device) {
+  min-height: 100dvh;
+  padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right))
+    max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
+}
+
+.touch-device { min-width: 0; }
+.touch-device header { margin-bottom: 0.4rem; }
+.touch-device .sandbox-panel { gap: 0.2rem 0.5rem; padding-block: 0.2rem; }
+.touch-device .render-stats { overflow-wrap: anywhere; }
+.touch-device .zone-finish { max-width: calc(100% - 1rem); box-sizing: border-box; }
+
+@media (orientation: landscape) {
+  .touch-device:not(:fullscreen) {
+    width: min(100%, 60rem, max(16rem, calc((100dvh - 6.5rem - env(safe-area-inset-top)
+      - env(safe-area-inset-bottom)) * 16 / 9)));
+  }
+}
+
+.startup-failure {
+  position: fixed;
+  z-index: 1001;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: #141d2d;
+  color: #e1edfa;
+}
+
+.startup-failure > div { width: min(100%, 34rem); }
+.startup-failure button {
+  min-height: 44px;
+  padding-inline: 1rem;
+  font: inherit;
+  touch-action: manipulation;
+}

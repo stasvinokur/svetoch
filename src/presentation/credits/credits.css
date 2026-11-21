@@ -86,3 +86,5 @@
   .credits-viewport { scrollbar-width: thin; mask-image: none; }
   .credits-viewport::before, .credits-viewport::after { display: none; }
 }
+
+.touch-device .credits-panel button { min-height: 44px; touch-action: manipulation; }

@@ -10,11 +10,12 @@ const JFA_AREA_WORK = (FULL_JFA_WORK - HALF_JFA_WORK) / (1 - 0.25);
 const MEDIUM_RC_MS = 6.05;
 const LOW_RC_MS = 2.8;
 
-export function guessQuality(renderer: string, browser: string): { preset: LightingPreset; software: boolean } {
+export function guessQuality(renderer: string, browser: string, touch = false): { preset: LightingPreset; software: boolean } {
   const software = /swiftshader|llvmpipe|basic render driver|software rasterizer/i.test(renderer);
-  if (software || /mali|adreno|powervr/i.test(renderer) || /iphone|ipad|ipod|macintosh.*mobile/i.test(browser)) {
+  if (software || /mali|adreno|powervr/i.test(renderer) || /android|iphone|ipad|ipod|macintosh.*mobile/i.test(browser)) {
     return { preset: "potato", software };
   }
+  if (touch) return { preset: "low", software };
   if (/iris.*xe|\bxe\b/i.test(renderer)) return { preset: "medium", software };
   if (/intel.*\b(?:hd|uhd)\b/i.test(renderer)) return { preset: "low", software };
   return { preset: "medium", software };

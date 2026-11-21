@@ -1,0 +1,73 @@
+.touch-controls {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.touch-controls[hidden], .touch-warning[hidden] { display: none; }
+
+.touch-controls,
+.touch-device canvas,
+.touch-device .zone-hud {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.touch-buttons {
+  position: absolute;
+  bottom: 0.45rem;
+  display: flex;
+  gap: 0.3rem;
+}
+
+.touch-buttons:first-child { left: 0.45rem; }
+.touch-buttons:nth-child(2) { right: 0.45rem; }
+
+.touch-controls button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 0.5rem;
+  border: 1px solid #89a7bf;
+  border-radius: 0.4rem;
+  background: #141d2dbb;
+  color: #e1edfa;
+  font: 600 0.875rem system-ui, sans-serif;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-controls button:active { background: #405a70eb; }
+
+.touch-rotate,
+.touch-warning {
+  position: absolute;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100% - 1rem);
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0.3rem 0.55rem;
+  border-radius: 0.35rem;
+  background: #141d2de6;
+  color: #e1edfa;
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+.touch-rotate { display: none; top: 0.45rem; }
+.touch-warning {
+  top: 0.45rem;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  text-align: start;
+}
+
+@media (orientation: portrait) {
+  .touch-rotate { display: block; }
+  .touch-warning { top: 2.25rem; }
+}
