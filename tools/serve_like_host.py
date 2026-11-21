@@ -1,10 +1,7 @@
 """Serve a local build under a contest-style URL with configurable HTTP quirks.
 
-The default allowlist is the organizer's am98pln list from 21.11.2026. The
-hosting server sets Content-Type itself. Until the probe measures the actual
-headers, the local profile models WASM as application/octet-stream and caches
-files (including index.html) for a week. An optional JSON profile can override
-the local settings:
+The defaults reproduce the am98pln probe results from 21.11.2026.
+An optional JSON profile can override the local settings:
 
     {
       "allowed_extensions": [".html", ".js", ".mjs", ".wasm", ".bin"],
@@ -13,8 +10,8 @@ the local settings:
     }
 
 Omitted fields use defaults. The extension list replaces the default list.
-MIME overrides merge with the defaults. Null omits the given MIME or cache
-header. The file table is discovered on startup. The server binds to loopback.
+MIME overrides merge with the defaults. A cache_control override applies to
+every extension. Null omits the given MIME or cache header.
 """
 
 import argparse
@@ -22,8 +19,10 @@ import json
 import os
 import shutil
 from dataclasses import dataclass
-from email.utils import formatdate
+from datetime import timedelta, timezone
+from email.utils import formatdate, parsedate_to_datetime
 from functools import partial
+from gzip import compress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -32,6 +31,8 @@ from urllib.parse import unquote
 
 
 DEFAULT_PREFIX = "/gamedev/builds/1/"
+# The probe's 1980-01-01 00:00 ZIP timestamp gives mtime 1979-12-31 21:00 UTC in its ETag.
+HOST_ZIP_TIMEZONE = timezone(timedelta(hours=3))
 BINARY_MIME = "application/octet-stream"
 OFFICIAL_EXTENSIONS = frozenset(
     f".{extension}"
@@ -41,13 +42,13 @@ OFFICIAL_EXTENSIONS = frozenset(
     ).split()
 )
 DEFAULT_MIME = {
-    ".html": "text/html; charset=utf-8",
-    ".htm": "text/html; charset=utf-8",
-    ".js": "text/javascript",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".js": "application/javascript",
     ".mjs": "text/javascript",
     ".css": "text/css",
     ".json": "application/json",
-    ".xml": "application/xml",
+    ".xml": "text/xml",
     ".zip": "application/zip",
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -61,31 +62,37 @@ DEFAULT_MIME = {
     ".svg": "image/svg+xml",
     ".webp": "image/webp",
     ".glsl": "text/plain; charset=utf-8",
-    ".map": "application/json",
-    ".ico": "image/x-icon",
+    ".map": None,
+    ".ico": "image/vnd.microsoft.icon",
     ".mp3": "audio/mpeg",
     ".ogg": "audio/ogg",
-    ".wav": "audio/wav",
+    ".wav": "audio/x-wav",
     ".m4a": "audio/mp4",
-    ".aac": "audio/aac",
+    ".aac": None,
     ".mp4": "video/mp4",
     ".webm": "video/webm",
-    ".data": BINARY_MIME,
-    ".unityweb": BINARY_MIME,
+    ".wasm": None,
+    ".data": None,
+    ".unityweb": "application/vnd.unity",
 }
+DEFAULT_CACHE_CONTROL = dict.fromkeys(
+    (".js", ".css", ".png", ".jpg", ".jpeg", ".mp3", ".ogg", ".mp4"),
+    "max-age=3888000",
+)
+NOT_FOUND_PAGE = compress(b"<!doctype html><title>404 Not Found</title><h1>Not Found</h1>", mtime=0)
 
 
 @dataclass(frozen=True)
 class HostProfile:
     allowed_extensions: frozenset[str]
     mime_overrides: Mapping[str, str | None]
-    cache_control: str | None
+    cache_control: Mapping[str, str] | str | None
 
 
 DEFAULT_PROFILE = HostProfile(
     OFFICIAL_EXTENSIONS,
-    {".wasm": BINARY_MIME},
-    "max-age=604800",
+    {},
+    DEFAULT_CACHE_CONTROL,
 )
 
 
@@ -120,7 +127,7 @@ def parse_profile(data: object) -> HostProfile:
         dict(DEFAULT_PROFILE.mime_overrides) | {
             normalize_extension(extension): header_value(mime) for extension, mime in overrides.items()
         },
-        header_value(data.get("cache_control", DEFAULT_PROFILE.cache_control)),
+        header_value(data["cache_control"]) if "cache_control" in data else DEFAULT_PROFILE.cache_control,
     )
 
 
@@ -159,9 +166,26 @@ def resolve_request(
     mime = profile.mime_overrides.get(extension, DEFAULT_MIME.get(extension, BINARY_MIME))
     if mime is not None:
         headers["Content-Type"] = mime
-    if profile.cache_control is not None:
-        headers["Cache-Control"] = profile.cache_control
+    cache = profile.cache_control
+    if isinstance(cache, Mapping):
+        cache = cache.get(extension)
+    if cache is not None:
+        headers["Cache-Control"] = cache
     return Response(HTTPStatus.OK, headers, file)
+
+
+def not_modified(headers: Mapping[str, str], etag: str, mtime_seconds: int) -> bool:
+    if (condition := headers.get("If-None-Match")) is not None:
+        return condition.strip() == "*" or any(tag.strip().removeprefix("W/") == etag for tag in condition.split(","))
+    if (condition := headers.get("If-Modified-Since")) is None:
+        return False
+    try:
+        since = parsedate_to_datetime(condition)
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        return mtime_seconds <= since.timestamp()
+    except (ValueError, OverflowError):
+        return False
 
 
 def index_files(root: Path) -> dict[str, Path]:
@@ -193,24 +217,44 @@ class HostRequestHandler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
 
+    def send_empty_or_error(self, status: HTTPStatus, headers: Mapping[str, str], *, send_body: bool) -> None:
+        if status == HTTPStatus.NOT_FOUND:
+            self.send_response_headers(status, {
+                **headers,
+                "Content-Type": "text/html",
+                "Content-Encoding": "gzip",
+                "Content-Length": str(len(NOT_FOUND_PAGE)),
+            })
+            if send_body:
+                self.wfile.write(NOT_FOUND_PAGE)
+        else:
+            self.send_response_headers(status, {**headers, "Content-Length": "0"})
+
     def serve(self, *, send_body: bool) -> None:
         result = resolve_request(self.path, self.profile, self.files, self.prefix)
         if result.file is None:
-            self.send_response_headers(result.status, {**result.headers, "Content-Length": "0"})
+            self.send_empty_or_error(result.status, result.headers, send_body=send_body)
             return
         try:
             stream = result.file.open("rb")
         except OSError:
             status = HTTPStatus.FORBIDDEN if self.path.partition("?")[0] == self.prefix else HTTPStatus.NOT_FOUND
-            self.send_response_headers(status, {"Content-Length": "0"})
+            self.send_empty_or_error(status, {}, send_body=send_body)
             return
         with stream:
             metadata = os.fstat(stream.fileno())
-            self.send_response_headers(result.status, {
+            modified = metadata.st_mtime_ns // 1_000_000_000
+            etag = f'"{metadata.st_size:x}-{metadata.st_mtime_ns // 1_000:x}"'
+            headers = {
                 **result.headers,
-                "Content-Length": str(metadata.st_size),
-                "Last-Modified": formatdate(metadata.st_mtime, usegmt=True),
-            })
+                "ETag": etag,
+                "Last-Modified": formatdate(modified, usegmt=True),
+            }
+            if not_modified(self.headers, etag, modified):
+                self.send_response_headers(HTTPStatus.NOT_MODIFIED, headers)
+                return
+            headers["Content-Length"] = str(metadata.st_size)
+            self.send_response_headers(result.status, headers)
             if send_body:
                 shutil.copyfileobj(stream, self.wfile)
 

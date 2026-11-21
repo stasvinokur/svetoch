@@ -1,9 +1,13 @@
 """Smoke-test a live release URL or an unpacked release ZIP."""
 
 import argparse
+import json
+import os
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -14,14 +18,14 @@ from typing import Callable, Iterator, Mapping
 from urllib.parse import parse_qs, urljoin, urlsplit
 from zipfile import BadZipFile, ZipFile
 
-from playwright.sync_api import ConsoleMessage, Error, Page, Request, Response, sync_playwright
+from playwright.sync_api import ConsoleMessage, Error, Page, Playwright, Request, Response, sync_playwright
 
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.package import check_name
-from tools.serve_like_host import DEFAULT_PREFIX, DEFAULT_PROFILE, HostRequestHandler, index_files
+from tools.serve_like_host import DEFAULT_PREFIX, DEFAULT_PROFILE, HOST_ZIP_TIMEZONE, HostRequestHandler, index_files
 
 
 BROWSER_ARGS = {
@@ -62,11 +66,11 @@ RENDER_OUTCOME = r"""
     }
 
     if ([...document.querySelectorAll('canvas')].some(canvas =>
-        visible(canvas) && globalThis.__svetochSmokeDrawn.has(canvas))) return 'canvas отрисован';
+        visible(canvas) && globalThis.__svetochSmokeDrawn.has(canvas))) return 'rendered';
 
     const unsupported = /браузер с поддержкой WebGL\s*2|нет (?:поддержки )?WebGL\s*2|WebGL\s*2 (?:недоступен|не поддерживается)/i;
     if ([...document.querySelectorAll('[role="status"], [role="alert"], p')].some(element =>
-        visible(element) && unsupported.test(element.textContent))) return 'WebGL2 недоступен, показано сообщение';
+        visible(element) && unsupported.test(element.textContent))) return 'no-webgl2';
     return false;
 }
 """
@@ -76,23 +80,55 @@ class SmokeFailure(ValueError):
     pass
 
 
+class Rendering(StrEnum):
+    FRAME = "rendered"
+    NO_WEBGL2 = "no-webgl2"
+
+
+BUILD_FIELDS = ("version", "commit", "entry")
+
+
 @dataclass(frozen=True)
 class PageReport:
     build: dict
     version_url: str
-    rendering: str
+    rendering: Rendering
 
 
 def unpack_archive(archive: Path, destination: Path) -> None:
     with ZipFile(archive) as zipped:
         names = set()
+        timestamps = {}
         for member in zipped.infolist():
             name = member.filename.removesuffix("/")
             check_name(name)
             if name in names or S_ISLNK(member.external_attr >> 16):
                 raise ValueError(f"Недопустимая запись в ZIP: {member.filename}")
             names.add(name)
+            timestamps[name] = datetime(*member.date_time, tzinfo=HOST_ZIP_TIMEZONE).timestamp()
         zipped.extractall(destination)
+        for name, timestamp in timestamps.items():
+            os.utime(destination / name, (timestamp, timestamp))
+
+
+def archive_build(archive: Path) -> dict[str, str]:
+    with ZipFile(archive) as zipped:
+        try:
+            data = json.loads(zipped.read("version.json"))
+        except KeyError as error:
+            raise SmokeFailure("В ZIP отсутствует version.json") from error
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) and data[key] for key in BUILD_FIELDS):
+        raise SmokeFailure("В version.json из ZIP нужны version, commit и entry")
+    return {key: data[key] for key in BUILD_FIELDS}
+
+
+def check_build(expected: Mapping[str, str], build: object) -> None:
+    actual = {key: build.get(key) for key in BUILD_FIELDS} if isinstance(build, dict) else build
+    if expected != actual:
+        raise SmokeFailure(
+            f"Ожидалось {json.dumps(dict(expected), ensure_ascii=False)}. "
+            f"Получено {json.dumps(actual, ensure_ascii=False)}."
+        )
 
 
 @contextmanager
@@ -108,7 +144,9 @@ def serve_build(files: Mapping[str, Path]) -> Iterator[str]:
             thread.join()
 
 
-def check_navigation(page: Page, navigate: Callable[[], Response | None]) -> PageReport:
+def check_navigation(
+    page: Page, navigate: Callable[[], Response | None], expected: Mapping[str, str] | None = None,
+) -> PageReport:
     errors = []
     logs = []
 
@@ -148,7 +186,9 @@ def check_navigation(page: Page, navigate: Callable[[], Response | None]) -> Pag
         if not version.ok:
             raise SmokeFailure(f"version.json вернул HTTP {version.status}")
         build = version.json()
-        if not isinstance(build, dict) or not all(isinstance(build.get(key), str) for key in ("version", "commit", "date")):
+        if expected is not None:
+            check_build(expected, build)
+        if not isinstance(build, dict) or not all(isinstance(build.get(key), str) for key in (*BUILD_FIELDS, "date")):
             raise SmokeFailure("В version.json отсутствуют данные сборки")
 
         badge = page.locator("#svetoch-build")
@@ -161,7 +201,9 @@ def check_navigation(page: Page, navigate: Callable[[], Response | None]) -> Pag
             raise SmokeFailure("Версия на плашке или в консоли не совпадает с version.json")
 
         page.locator("#svetoch-loading").wait_for(state="hidden")
-        rendering = page.wait_for_function(RENDER_OUTCOME).json_value()
+        rendering = Rendering(page.wait_for_function(RENDER_OUTCOME).json_value())
+    except SmokeFailure:
+        raise
     except (Error, ValueError) as error:
         raise SmokeFailure(" | ".join(errors) if errors else str(error)) from error
     finally:
@@ -172,49 +214,72 @@ def check_navigation(page: Page, navigate: Callable[[], Response | None]) -> Pag
     return PageReport(build, version.url, rendering)
 
 
-def smoke_url(url: str, browsers: list[str]) -> int:
+def smoke_browser(playwright: Playwright, name: str, url: str, expected: Mapping[str, str]) -> PageReport:
+    browser = getattr(playwright, name).launch(args=BROWSER_ARGS[name])
+    try:
+        page = browser.new_page()
+        page.set_default_timeout(15_000)
+        page.add_init_script(RENDER_PROBE)
+        return check_navigation(page, lambda: page.goto(url, wait_until="domcontentloaded"), expected)
+    finally:
+        browser.close()
+
+
+def smoke_url(url: str, browsers: list[str], expected: Mapping[str, str]) -> int:
     print(f"Проверяем {url}", flush=True)
     print(f'{"Браузер":<10}  {"Итог":<5}  Причина', flush=True)
     failed = False
+    rendered = False
     with sync_playwright() as playwright:
         for name in browsers:
             try:
-                browser = getattr(playwright, name).launch(args=BROWSER_ARGS[name])
-                try:
-                    page = browser.new_page()
-                    page.set_default_timeout(15_000)
-                    page.add_init_script(RENDER_PROBE)
-                    report = check_navigation(page, lambda: page.goto(url, wait_until="domcontentloaded"))
-                finally:
-                    browser.close()
+                report = smoke_browser(playwright, name, url, expected)
             except (Error, SmokeFailure) as error:
                 failed = True
                 reason = " ".join(str(error).split())
                 print(f"{name:<10}  {'FAIL':<5}  {reason}", flush=True)
             else:
-                print(f"{name:<10}  {'OK':<5}  {report.rendering}", flush=True)
-    return int(failed)
+                if report.rendering == Rendering.FRAME:
+                    rendered = True
+                    print(f"{name:<10}  {'OK':<5}  canvas отрисован", flush=True)
+                else:
+                    print(f"{name:<10}  {'SKIP':<5}  WebGL2 недоступен, показано сообщение", flush=True)
+    if not rendered:
+        print("Ни один браузер не отрисовал кадр", file=sys.stderr)
+    return int(failed or not rendered)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверить ZIP релиза или URL в Playwright")
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("url", nargs="?")
-    source.add_argument("--zip", type=Path, metavar="ПУТЬ")
+    parser.add_argument("url", nargs="?")
+    parser.add_argument("--zip", type=Path, metavar="ПУТЬ", help="ZIP для локальной проверки или эталон для URL")
+    parser.add_argument("--version", help="ожидаемая версия живой сборки")
+    parser.add_argument("--commit", help="ожидаемый коммит живой сборки")
+    parser.add_argument("--entry", help="ожидаемый путь к entry живой сборки")
     parser.add_argument("--browser", choices=BROWSER_ARGS, help="проверить один браузер")
     args = parser.parse_args()
     browsers = [args.browser] if args.browser else list(BROWSER_ARGS)
-    try:
-        if args.zip is not None:
-            with TemporaryDirectory(prefix="svetoch-smoke-") as temporary:
-                destination = Path(temporary)
-                unpack_archive(args.zip, destination)
-                with serve_build(index_files(destination)) as url:
-                    return smoke_url(url, browsers)
+    flags = {key: getattr(args, key) for key in BUILD_FIELDS}
+    if args.zip is not None and any(value is not None for value in flags.values()):
+        parser.error("используйте --zip или --version, --commit и --entry")
+    if args.url is not None:
         url = urlsplit(args.url)
         if url.scheme not in {"http", "https"} or not url.netloc:
             parser.error("ожидался полный URL с http:// или https://")
-        return smoke_url(args.url, browsers)
+        if args.zip is None and not all(flags.values()):
+            parser.error("для живого URL укажите --zip или все три флага --version, --commit и --entry")
+    elif args.zip is None:
+        parser.error("укажите URL или --zip")
+
+    try:
+        expected = archive_build(args.zip) if args.zip is not None else flags
+        if args.url is not None:
+            return smoke_url(args.url, browsers, expected)
+        with TemporaryDirectory(prefix="svetoch-smoke-") as temporary:
+            destination = Path(temporary)
+            unpack_archive(args.zip, destination)
+            with serve_build(index_files(destination)) as url:
+                return smoke_url(url, browsers, expected)
     except (OSError, ValueError, BadZipFile, Error) as error:
         print(f"Не удалось выполнить smoke: {error}", file=sys.stderr)
         return 1

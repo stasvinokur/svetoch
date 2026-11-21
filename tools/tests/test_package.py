@@ -1,6 +1,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
+from html import unescape
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
@@ -19,6 +20,10 @@ CHUNK = "assets/chunk-AbCdEf_3.js"
 SHARED_CSS = "assets/shared-AbCdEf_4.css"
 IMAGE = "assets/tile-AbCdEf_5.png"
 LAZY = "py/pyodide-10203040.wasm"
+LAZY_CHUNK = "assets/console-AbCdEf_6.js"
+LAZY_SUPPORT = "assets/support-AbCdEf_7.js"
+VITE_MANIFEST = "dist/.vite/manifest.json"
+LICENSE_TEXT = 'MIT License\n\nPermission <granted> & "retained".\n'
 
 
 @pytest.fixture
@@ -28,12 +33,13 @@ def project(tmp_path):
     source = Path(__file__).resolve().parents[2] / "bootstrap" / "index.html"
     (tmp_path / "bootstrap" / "index.html").write_bytes(source.read_bytes())
     (tmp_path / "index.html").write_text("dev")
+    (tmp_path / "LICENSE").write_text(LICENSE_TEXT)
 
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
     (dist / ".vite").mkdir()
     (dist / "index.html").write_text("vite")
-    (dist / ENTRY).write_text(f'import("./{Path(CHUNK).name}");')
+    (dist / ENTRY).write_text(f'import "./{Path(CHUNK).name}";')
     (dist / CHUNK).write_text("export const ready = true;")
     (dist / CSS).write_text(f'body{{background:url(./{Path(IMAGE).name})}}')
     (dist / SHARED_CSS).write_text(":root{color:red}")
@@ -59,22 +65,24 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
         assert build["css"] == ["assets/shared-4162436445665f34.css", "assets/main-4162436445665f32.css"]
         chunk = "assets/chunk-4162436445665f33.js"
         tile = "assets/tile-4162436445665f35.png"
-        assert set(names) == {"index.html", "version.json", build["entry"], *build["css"], chunk, tile}
+        assert set(names) == {"index.html", "version.json", "license.html", build["entry"], *build["css"], chunk, tile}
         assert set(plan.files) == set(names)
         assert {PurePosixPath(name).suffix for name in plan.files} <= DEFAULT_PROFILE.allowed_extensions
         assert zipped.read("index.html") == (project / "bootstrap" / "index.html").read_bytes()
-        assert zipped.read(build["entry"]) == f'import("./{Path(chunk).name}");'.encode()
+        assert zipped.read(build["entry"]) == f'import "./{Path(chunk).name}";'.encode()
         assert zipped.read(build["css"][1]) == f"body{{background:url(./{Path(tile).name})}}".encode()
         for name in names:
             assert zipped.read(name) == (project / "dist" / name).read_bytes()
         assert plan.total_bytes == sum(entry.file_size for entry in zipped.infolist())
-        assert plan.startup_bytes == plan.total_bytes
+        assert plan.startup_bytes == plan.total_bytes - zipped.getinfo("license.html").file_size
+        assert {entry.date_time for entry in zipped.infolist()} == {(2026, 11, 21, 15, 0, 0)}
 
     expected = hashlib.sha256(archive.read_bytes()).hexdigest()
     assert archive.with_suffix(".sha256").read_text() == f"{expected}  {archive.name}\n"
     manifest = archive.with_suffix(".manifest.txt").read_text()
     assert all(name in manifest for name in names)
-    assert f"{plan.startup_bytes} / {plan.total_bytes} Б" in manifest
+    assert f"Стартовая загрузка: {plan.startup_bytes} Б" in manifest
+    assert f"Всего: {plan.total_bytes} Б" in manifest
 
     second_archive, second_plan = package_build(project, COMMIT, BUILT_AT)
     with ZipFile(second_archive) as zipped:
@@ -96,9 +104,7 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
     ("assets/file space-abcdef12.js", "Недопустимое имя"),
     ("assets/.hidden-abcdef12.js", "Недопустимое имя"),
     ("assets/.hidden/file-abcdef12.js", "Недопустимое имя"),
-    ("assets/plain.png", "В имени файла нет хеша"),
-    ("py/unversioned/pyodide.js", "В имени файла нет хеша"),
-    ("py/314.0.8/extra.js", "В имени файла нет хеша"),
+    ("py/314.0.8/extra.txt", "Расширение вне белого списка"),
 ])
 def test_refuses_invalid_files_without_replacing_dist(project, extra, message):
     dist = project / "dist"
@@ -118,25 +124,78 @@ def test_refuses_missing_root_index_even_with_nested_index(project):
         package_build(project, COMMIT, BUILT_AT)
 
 
-def test_refuses_missing_entry_from_manifest(project):
-    (project / "dist" / ENTRY).unlink()
-    with pytest.raises(ValueError, match="отсутствующий или неверный файл .js"):
+@pytest.fixture
+def lazy_graph(project):
+    manifest_path = project / VITE_MANIFEST
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["index.html"]["dynamicImports"] = ["src/console.ts"]
+    manifest["src/console.ts"] = {"file": LAZY_CHUNK, "imports": ["_support.js", "index.html"]}
+    manifest["_support.js"] = {"file": LAZY_SUPPORT, "assets": [IMAGE]}
+    manifest_path.write_text(json.dumps(manifest))
+    (project / "dist" / LAZY_CHUNK).write_bytes(b"export {};")
+    (project / "dist" / LAZY_SUPPORT).write_bytes(b"export const value = 1;")
+    return manifest
+
+
+@pytest.mark.parametrize(("missing", "reference"), [
+    (ENTRY, "index.html.file"),
+    (CHUNK, "_chunk.js.file"),
+    (IMAGE, "_chunk.js.assets"),
+    (CSS, "index.html.css"),
+    (LAZY_CHUNK, "src/console.ts.file"),
+    (LAZY_SUPPORT, "_support.js.file"),
+])
+def test_refuses_missing_files_in_static_and_dynamic_manifest_records(project, lazy_graph, missing, reference):
+    (project / "dist" / missing).unlink()
+    with pytest.raises(ValueError, match="Несуществующий или неверный файл Vite") as caught:
+        package_build(project, COMMIT, BUILT_AT)
+    assert reference in str(caught.value)
+    assert missing in str(caught.value)
+    assert (project / "dist" / "index.html").read_text() == "vite"
+    assert not (project / "release").exists()
+
+
+@pytest.mark.parametrize(("key", "reference"), [("_chunk.js", "imports"), ("src/console.ts", "dynamicImports")])
+def test_refuses_missing_static_or_dynamic_manifest_key(project, lazy_graph, key, reference):
+    del lazy_graph[key]
+    (project / VITE_MANIFEST).write_text(json.dumps(lazy_graph))
+    with pytest.raises(ValueError, match="Отсутствующий чанк Vite") as caught:
+        package_build(project, COMMIT, BUILT_AT)
+    assert f"index.html.{reference}: {key}" in str(caught.value)
+
+
+@pytest.mark.parametrize("field", ["css", "assets", "imports", "dynamicImports"])
+def test_refuses_malformed_manifest_lists(project, lazy_graph, field):
+    lazy_graph["index.html"][field] = [42]
+    (project / VITE_MANIFEST).write_text(json.dumps(lazy_graph))
+    with pytest.raises(ValueError, match="должен быть списком строк"):
         package_build(project, COMMIT, BUILT_AT)
 
 
-def test_startup_limits_count_uncompressed_files_and_exclude_lazy_paths(project):
-    payload = project / "dist" / "large-12345678.data"
+def test_startup_limits_follow_static_graph_not_directory_names(project, lazy_graph):
+    payload = project / "dist" / "assets" / "python" / "static-12345678.data"
+    payload.parent.mkdir()
+    lazy_graph["index.html"]["assets"] = [payload.relative_to(project / "dist").as_posix()]
+    (project / VITE_MANIFEST).write_text(json.dumps(lazy_graph))
     lazy = project / "dist" / LAZY
     lazy.parent.mkdir()
     with lazy.open("wb") as stream:
         stream.truncate(STARTUP_LIMIT + 1)
+    lazy_chunk = project / "dist" / LAZY_CHUNK
+    with lazy_chunk.open("wb") as stream:
+        stream.truncate(STARTUP_LIMIT + 1)
     with payload.open("wb") as stream:
         stream.truncate(STARTUP_WARNING)
-    _, plan = package_build(project, COMMIT, BUILT_AT)
+    archive, plan = package_build(project, COMMIT, BUILT_AT)
     assert plan.startup_warning
-    assert plan.total_bytes - plan.startup_bytes == lazy.stat().st_size
+    assert plan.pyodide_bytes == STARTUP_LIMIT + 1
+    assert plan.lazy_bytes == (STARTUP_LIMIT + 1) + (project / "dist/assets/support-4162436445665f37.js").stat().st_size
+    assert plan.total_bytes - plan.startup_bytes - plan.lazy_bytes - plan.pyodide_bytes == plan.files["license.html"]
+    manifest = archive.with_suffix(".manifest.txt").read_text()
+    assert f"Отложенные файлы Vite: {plan.lazy_bytes} Б" in manifest
+    assert f"Дистрибутив py/: {plan.pyodide_bytes} Б" in manifest
 
-    with payload.open("wb") as stream:
+    with (project / "dist/assets/python/static-3132333435363738.data").open("wb") as stream:
         stream.truncate(STARTUP_LIMIT)
     with pytest.raises(ValueError, match="превышает 10 МБ"):
         package_build(project, COMMIT, BUILT_AT)
@@ -146,18 +205,39 @@ def test_release_plan_accepts_every_official_extension():
     allowed = DEFAULT_PROFILE.allowed_extensions
     files = {f"assets/sample-abcdef12{extension}": 1 for extension in allowed}
     files["index.html"] = 1
-    assert plan_archive(files, allowed).files == files
+    assert plan_archive(files, allowed, {"index.html"}, set()).files == files
 
 
 @pytest.mark.parametrize(("size", "warning"), [(STARTUP_WARNING, False), (STARTUP_LIMIT, True)])
 def test_budget_boundaries_are_inclusive(size, warning):
-    plan = plan_archive({"index.html": size, LAZY: size}, DEFAULT_PROFILE.allowed_extensions)
+    plan = plan_archive({"index.html": size, LAZY: size}, DEFAULT_PROFILE.allowed_extensions, {"index.html"}, set())
     assert plan.startup_warning is warning
     assert plan.startup_bytes == size
     assert plan.total_bytes == 2 * size
 
 
-def test_packages_pinned_pyodide_files_and_lazy_hashed_worker(project):
+def test_packages_license_and_third_party_notices(project):
+    pinned = "py/314.0.8/pyodide-license.html"
+    notice = "vendor/notice.html"
+    notice_text = b"<!doctype html><pre>Third-party license</pre>"
+    for name in (pinned, notice):
+        target = project / "dist" / name
+        target.parent.mkdir(parents=True)
+        target.write_bytes(notice_text)
+    archive, plan = package_build(project, COMMIT, BUILT_AT)
+    named_notice = f"vendor/notice-{hashlib.sha256(notice_text).hexdigest()}.html"
+    with ZipFile(archive) as zipped:
+        license_page = zipped.read("license.html").decode()
+        license_pre = license_page.split("<pre>", 1)[1].split("</pre>", 1)[0]
+        assert license_pre == 'MIT License\n\nPermission &lt;granted&gt; &amp; &quot;retained&quot;.\n'
+        assert unescape(license_pre) == LICENSE_TEXT
+        assert zipped.read(pinned) == zipped.read(named_notice) == notice_text
+    assert {"license.html", pinned, named_notice} <= plan.files.keys()
+    manifest = archive.with_suffix(".manifest.txt").read_text()
+    assert all(name in manifest for name in ("license.html", pinned, named_notice))
+
+
+def test_packages_pinned_pyodide_files_and_content_hashes_off_graph(project):
     dist = project / "dist"
     paths = {
         "py/314.0.8/pyodide.js",
@@ -173,7 +253,10 @@ def test_packages_pinned_pyodide_files_and_lazy_hashed_worker(project):
         file.write_bytes(name.encode())
     worker = dist / "assets/python/py.worker-AbCdEf_1.js"
     worker.parent.mkdir()
-    worker.write_bytes(b"worker")
+    outside = dist / "assets/extra-abcdef12.json"
+    outside_bytes = b'{"extra":true}'
+    outside.write_bytes(outside_bytes)
+    worker.write_bytes(f'fetch("../{outside.name}");'.encode())
     with (dist / ENTRY).open("a") as entry:
         entry.write(f'import("./python/{worker.name}");')
 
@@ -181,8 +264,14 @@ def test_packages_pinned_pyodide_files_and_lazy_hashed_worker(project):
     with ZipFile(archive) as zipped:
         for name in paths:
             assert zipped.read(name) == name.encode()
-        packaged_worker = "assets/python/py.worker-4162436445665f31.js"
-        assert zipped.read(packaged_worker) == b"worker"
+        hashed_extra = f"extra-abcdef12-{hashlib.sha256(outside_bytes).hexdigest()}.json"
+        assert zipped.read(f"assets/{hashed_extra}") == outside_bytes
+        worker_bytes = f'fetch("../{hashed_extra}");'.encode()
+        packaged_worker = f"assets/python/py.worker-{hashlib.sha256(worker_bytes).hexdigest()}.js"
+        assert zipped.read(packaged_worker) == worker_bytes
         build = json.loads(zipped.read("version.json"))
         assert Path(packaged_worker).name.encode() in zipped.read(build["entry"])
-    assert plan.total_bytes - plan.startup_bytes == sum(len(name) for name in paths) + len(b"worker")
+    assert plan.pyodide_bytes == sum(len(name) for name in paths)
+    assert plan.lazy_bytes == 0
+    _, second_plan = package_build(project, COMMIT, BUILT_AT)
+    assert second_plan == plan

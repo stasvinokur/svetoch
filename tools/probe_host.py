@@ -5,7 +5,7 @@ import hashlib
 import random
 import shutil
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from struct import pack
 from tempfile import TemporaryDirectory
@@ -16,7 +16,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(PROJECT))
 
-from tools.serve_like_host import DEFAULT_PROFILE
+from tools.serve_like_host import DEFAULT_PROFILE, HOST_ZIP_TIMEZONE
 
 
 PYODIDE_VERSION = "314.0.8"
@@ -120,10 +120,11 @@ def build_probe(project: Path, build_date: date) -> Path:
         write_file(stage, BIG_FILE, random.Random(314).randbytes(BIG_FILE_SIZE))
 
         staged_archive = Path(staging) / archive.name
+        timestamp = (build_date.year, build_date.month, build_date.day, 0, 0, 0)
         with ZipFile(staged_archive, "w") as zipped:
             for path in sorted(stage.rglob("*")):
                 if path.is_file():
-                    entry = ZipInfo(path.relative_to(stage).as_posix())
+                    entry = ZipInfo(path.relative_to(stage).as_posix(), timestamp)
                     zipped.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
 
         if destination.exists():
@@ -136,7 +137,7 @@ def build_probe(project: Path, build_date: date) -> Path:
 
 def main() -> None:
     try:
-        archive = build_probe(PROJECT, date.today())
+        archive = build_probe(PROJECT, datetime.now(HOST_ZIP_TIMEZONE).date())
     except (OSError, ValueError) as error:
         raise SystemExit(f"Не удалось собрать probe: {error}") from error
 

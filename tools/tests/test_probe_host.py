@@ -39,6 +39,7 @@ def test_probe_archive_has_root_index_official_fixtures_and_renamed_pyodide(proj
     with ZipFile(archive) as zipped:
         names = set(zipped.namelist())
         assert "index.html" in names
+        assert {entry.date_time for entry in zipped.infolist()} == {(2026, 11, 21, 0, 0, 0)}
         assert b"spike/rc.html" not in zipped.read("index.html")
         allowed = DEFAULT_PROFILE.allowed_extensions
         assert {PurePosixPath(name).suffix for name in names} == allowed
