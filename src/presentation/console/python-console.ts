@@ -1,6 +1,7 @@
 import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
 import type { ScriptEvent, ScriptRuntime, ScriptRuntimeState, ScriptSource } from "@app/ports/script-runtime";
 import { EXAMPLES } from "./examples";
+import { tokenizePython } from "./python-tokens";
 import "./python-console.css";
 
 const SOURCES: Record<ScriptSource, string> = {
@@ -14,19 +15,40 @@ function button(label: string): HTMLButtonElement {
   return element;
 }
 
+function icon(d: string): SVGSVGElement {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  return svg;
+}
+
 export class PythonConsole {
   private readonly root = document.createElement("section");
   private readonly log = document.createElement("div");
   private readonly input = document.createElement("textarea");
   private readonly status = document.createElement("span");
+  private readonly notice = document.createElement("div");
+  private readonly details = document.createElement("div");
   private readonly progress = document.createElement("progress");
   private readonly stop = button("Стоп");
   private readonly retry = button("Повторить");
+  private readonly run = button("Выполнить");
   private readonly examples: HTMLButtonElement[] = [];
   private readonly history: string[] = [];
   private historyIndex = 0;
   private draft = "";
   private running = false;
+  private awaitingCell = false;
+  private cellSuccess: string | null = null;
   private timers = 0;
   private started = false;
   private announcedSource: ScriptSource | null = null;
@@ -38,29 +60,49 @@ export class PythonConsole {
     close: () => void,
   ) {
     this.root.id = "python-console";
-    this.root.className = "python-console";
+    this.root.className = "python-console sv-glass";
     this.root.setAttribute("aria-label", "Консоль Python");
     this.root.hidden = true;
 
     const toolbar = document.createElement("div");
     toolbar.className = "python-console-toolbar";
-    const title = document.createElement("strong");
-    title.textContent = "Python-консоль";
-    const closeButton = button("Закрыть");
-    toolbar.append(title, this.stop, closeButton);
+    const identity = document.createElement("div");
+    identity.className = "python-console-identity";
+    const terminal = document.createElement("span");
+    terminal.className = "python-console-icon";
+    terminal.append(icon("M5 7l5 5-5 5M13 17h6"));
+    const title = document.createElement("h2");
+    title.textContent = "Python 3.14";
+    const subtitle = document.createElement("p");
+    subtitle.textContent = "Pyodide · настоящий CPython в браузере";
+    const titleGroup = document.createElement("div");
+    titleGroup.append(title, subtitle);
+    identity.append(terminal, titleGroup);
 
-    const loading = document.createElement("div");
-    loading.className = "python-console-loading";
+    const actions = document.createElement("div");
+    actions.className = "python-console-actions";
+    this.stop.className = "sv-button sv-button--ghost python-console-stop";
+    const closeButton = button("");
+    closeButton.className = "sv-button sv-button--ghost python-console-close";
+    closeButton.setAttribute("aria-label", "Закрыть");
+    closeButton.append(icon("M6 6l12 12M18 6L6 18"));
+    this.status.className = "python-console-state";
+    this.status.setAttribute("aria-live", "polite");
+    actions.append(this.status, this.stop, closeButton);
+    toolbar.append(identity, actions);
+
+    this.notice.className = "python-console-loading";
     this.progress.max = 100;
     this.progress.setAttribute("aria-label", "Загрузка Python");
-    this.status.setAttribute("aria-live", "polite");
-    loading.append(this.status, this.progress, this.retry);
+    this.details.className = "python-console-details";
+    this.details.setAttribute("aria-live", "polite");
+    this.retry.className = "sv-button sv-button--ghost";
+    this.notice.append(this.details, this.retry, this.progress);
 
     this.log.className = "python-console-log";
     this.log.setAttribute("role", "log");
     this.log.setAttribute("aria-label", "Вывод Python");
     this.log.tabIndex = 0;
-    this.append('world.light()\nworld.light(color="red")\nhelp() — справка');
 
     const prompt = document.createElement("label");
     prompt.className = "python-console-prompt";
@@ -70,7 +112,8 @@ export class PythonConsole {
     this.input.setAttribute("aria-label", "Код Python");
     this.input.autocapitalize = "off";
     this.input.spellcheck = false;
-    this.input.rows = 3;
+    this.input.rows = 2;
+    this.input.placeholder = 'world.light(color="red")';
     this.input.addEventListener("keydown", this.onKeyDown);
     prompt.append(prefix, this.input);
 
@@ -89,6 +132,7 @@ export class PythonConsole {
     examples.setAttribute("aria-label", "Примеры Python");
     for (const example of EXAMPLES) {
       const run = button(example.label);
+      run.dataset.tone = example.tone;
       if (example.python) run.title = "Требуется загруженный Python";
       run.addEventListener("click", () => {
         this.input.value = example.source;
@@ -98,7 +142,28 @@ export class PythonConsole {
       this.examples.push(run);
       examples.append(run);
     }
-    this.root.append(toolbar, loading, this.log, examples, prompt);
+
+    const key = document.createElement("kbd");
+    key.textContent = "Enter";
+    key.setAttribute("aria-hidden", "true");
+    this.run.className = "sv-button python-console-run";
+    this.run.setAttribute("aria-keyshortcuts", "Enter");
+    this.run.append(key);
+    this.run.addEventListener("click", () => {
+      this.execute();
+      this.input.focus({ preventScroll: true });
+    });
+    const inputRow = document.createElement("div");
+    inputRow.className = "python-console-input-row";
+    inputRow.append(prompt, this.run);
+    const hints = document.createElement("p");
+    hints.className = "python-console-hints";
+    hints.textContent = "↑ ↓ — история · Ctrl+C — стоп · help(world) — справка · ⇧ Enter — новая строка";
+    const composer = document.createElement("div");
+    composer.className = "python-console-composer";
+    composer.append(examples, inputRow, hints);
+
+    this.root.append(toolbar, this.notice, this.log, composer);
     stage.append(this.root);
     commands.watchPending(this.updateStop);
     runtime.watch(this.updateState);
@@ -126,31 +191,42 @@ export class PythonConsole {
 
   private readonly updateState = (state: ScriptRuntimeState): void => {
     const loading = state.status === "loading";
+    const wasRunning = this.running;
     this.running = state.status === "running";
+    if (wasRunning && !this.running) this.finishCell(state.status === "ready");
     this.timers = state.timers ?? 0;
     this.updateStop();
+    this.run.disabled = this.running;
     for (let i = 0; i < this.examples.length; i++) {
       this.examples[i].disabled = this.running || (EXAMPLES[i].python && state.status !== "ready");
     }
     this.retry.hidden = state.status !== "failed";
     this.progress.hidden = !loading;
-    this.status.classList.toggle("python-console-error", state.error !== undefined);
+    this.notice.hidden = !loading && state.status !== "failed" && this.timers === 0;
+    this.status.dataset.state = state.status;
+    this.details.classList.toggle("python-console-error", state.error !== undefined);
+    let detail = "";
     const source = state.source ? SOURCES[state.source] : "";
     if (state.status === "idle") {
-      this.status.textContent = "Подготовка Python…";
+      this.status.textContent = "подготовка…";
     } else if (loading) {
-      const percent = state.total ? Math.floor(100 * state.loaded / state.total) : 0;
-      if (state.total) this.progress.value = percent;
-      else this.progress.removeAttribute("value");
-      const bytes = state.total
-        ? ` · ${state.loaded.toLocaleString("ru")} из ${state.total.toLocaleString("ru")} Б · ${percent}%` : "";
-      this.status.textContent = `Загрузка Python (${source})${bytes} · доступен py-lite`;
+      if (state.total > 0) {
+        const percent = Math.min(100, Math.floor(100 * state.loaded / state.total));
+        this.progress.value = percent;
+        this.status.textContent = `загрузка ${percent}%`;
+      } else {
+        this.progress.removeAttribute("value");
+        this.status.textContent = "загрузка…";
+      }
+      detail = "Доступен py-lite.";
     } else if (state.status === "failed") {
-      this.status.textContent = `${state.error} Доступен py-lite.`;
+      this.status.textContent = "py-lite";
+      detail = state.error ?? "Не удалось загрузить Python.";
     } else {
-      this.status.textContent = this.running ? "Выполняется…" : `Python готов · ${source}`
-        + (this.timers ? ` · таймеры: ${this.timers}` : "");
+      this.status.textContent = this.running ? "выполняется…" : "готов";
+      if (this.timers) detail = `Таймеры: ${this.timers}`;
     }
+    this.details.textContent = detail;
     if (state.source && (state.status === "ready" || state.status === "failed")
         && state.source !== this.announcedSource) {
       this.announcedSource = state.source;
@@ -160,8 +236,19 @@ export class PythonConsole {
 
   private append(text: string, kind = ""): void {
     const line = document.createElement("div");
-    line.textContent = text;
     if (kind) line.className = `python-console-${kind}`;
+    if (kind === "command") {
+      for (const token of tokenizePython(text)) {
+        const span = document.createElement("span");
+        span.className = `python-token-${token.kind}`;
+        span.textContent = token.text;
+        line.append(span);
+      }
+    } else if (kind === "success") {
+      line.append(icon("M5 12l5 5 9-10"), text);
+    } else {
+      line.textContent = text;
+    }
     this.log.append(line);
     while (this.log.childElementCount > 400) this.log.firstElementChild?.remove();
     this.log.scrollTop = this.log.scrollHeight;
@@ -170,19 +257,35 @@ export class PythonConsole {
   private readonly onEvent = (event: ScriptEvent): void => {
     if (event.type === "complete") {
       if (event.result !== undefined) this.append(event.result);
-    } else this.append(event.text, event.type);
+      if (this.awaitingCell) {
+        const hasCommands = Array.isArray(event.commands) && event.commands.length > 0;
+        this.cellSuccess = hasCommands ? "Команды приняты" : "Выполнено";
+      }
+    } else {
+      if (this.awaitingCell && event.type === "error") this.cellSuccess = null;
+      this.append(event.text, event.type);
+    }
   };
+
+  private finishCell(settled: boolean): void {
+    if (settled && this.cellSuccess) this.append(this.cellSuccess, "success");
+    this.cellSuccess = null;
+    this.awaitingCell = false;
+  }
 
   private execute(): void {
     if (this.running) return;
     const source = this.input.value.trimEnd();
     if (!source.trim()) return;
-    this.append(`>>> ${source}`, "command");
+    this.append(source, "command");
     this.history.push(source);
     if (this.history.length > 50) this.history.shift();
     this.historyIndex = this.history.length;
     this.draft = this.input.value = "";
+    // An active timer may finish before a queued cell. Announce the outcome at settlement.
+    this.awaitingCell = true;
     this.commands.run(source, this.onEvent);
+    if (!this.running) this.finishCell(true);
   }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {

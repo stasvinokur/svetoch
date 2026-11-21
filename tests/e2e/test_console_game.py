@@ -22,7 +22,7 @@ def run_cell(page, code):
 
 
 def python_ready(page):
-    expect(page.get_by_text("Python готов · свой сервер", exact=True)).to_be_visible(timeout=30_000)
+    expect(page.get_by_role("region", name="Консоль Python").get_by_text("готов", exact=True)).to_be_visible(timeout=30_000)
 
 
 def test_console_loads_on_demand_and_pauses_only_game_input(demo_url, gi_page):
@@ -121,6 +121,27 @@ def test_python_error_keeps_rendering_and_ctrl_c_restarts_worker(demo_url, gi_pa
     assert errors == []
 
 
+def test_run_button_echoes_highlighted_code_and_success(demo_url, gi_page):
+    page, errors = gi_page
+    start_zone(page, demo_url)
+    page.keyboard.press("Backquote")
+    python_ready(page)
+    console = page.get_by_role("region", name="Консоль Python")
+    prompt = console.get_by_role("textbox", name="Код Python")
+    prompt.fill("for i in range(1):")
+    prompt.press("End")
+    prompt.press("Shift+Enter")
+    expect(prompt).to_have_value("for i in range(1):\n")
+    prompt.press_sequentially("    print(42)")
+    console.get_by_role("button", name="Выполнить", exact=True).click()
+    log = console.get_by_role("log")
+    expect(log.locator(".python-token-keyword").filter(has_text="for")).to_be_visible()
+    expect(log.locator(".python-token-continuation")).to_have_text("...")
+    expect(log.locator(".python-console-output")).to_have_text("42")
+    expect(log.locator(".python-console-success")).to_have_text("Выполнено")
+    assert errors == []
+
+
 def test_py_lite_works_when_own_download_is_blocked(demo_url, gi_page):
     page, _ = gi_page
     page.route(f"{demo_url.rstrip('/')}/py/**", lambda route: route.abort())
@@ -210,7 +231,7 @@ def test_python_can_select_a_preset_and_open_xray(demo_url, gi_page):
     run_cell(page, 'gi.preset = "low"\ngi.view = "cascade"')
     panel = page.locator("#xray-timing")
     expect(panel).to_be_visible(timeout=30_000)
-    expect(panel.get_by_role("button", name="Каскад", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(panel.get_by_role("tab", name="Каскад", exact=True)).to_have_attribute("aria-selected", "true")
     expect(panel.get_by_text("Пресет low · RGBA8", exact=False)).to_be_visible(timeout=30_000)
     assert errors == []
 

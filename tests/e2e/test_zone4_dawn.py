@@ -45,6 +45,7 @@ def test_menu_opens_dawn_and_sunrise_brightens_sky_and_slope(demo_url, gi_page):
 
 def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page):
     page, errors = gi_page
+    page.emulate_media(reduced_motion="reduce")
     page.goto(f"{demo_url}{DAWN}")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
     page.locator("canvas").focus()
@@ -64,6 +65,12 @@ def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page
     credits = page.get_by_role("region", name="Титры", exact=True)
     expect(credits).to_be_visible()
     expect(credits.get_by_role("button", name="Пропустить")).to_be_focused()
+    expect(credits.get_by_role("heading", name="Как сделано")).to_be_in_viewport()
+    text = credits.get_by_role("region", name="Текст титров")
+    expect(text).to_have_js_property("scrollTop", 0)
+    text.press("End")
+    page.wait_for_function("document.querySelector('.credits-viewport').scrollTop > 0")
+    credits.get_by_role("button", name="Пропустить").focus()
     x = page.evaluate("window.__SVETOCH_ZONE__.playerX")
     page.keyboard.down("KeyA")
     try:

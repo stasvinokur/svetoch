@@ -1,102 +1,294 @@
 .python-console {
+  --console-inset: clamp(0.5rem, 2.25vw, 2rem);
   position: absolute;
   z-index: 1;
-  inset: 0.5rem 0.5rem auto auto;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-  gap: 0.5rem;
-  width: min(27rem, calc(100% - 1rem));
-  height: min(19rem, calc(100% - 1rem));
+  inset: var(--console-inset) var(--console-inset) var(--console-inset) auto;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
-  padding: 0.65rem;
-  border: 1px solid #586179;
-  border-radius: 0.35rem;
-  background: #0d111af5;
-  color: #e1edfa;
-  font-size: 0.8125rem;
+  width: min(38.75rem, calc(100% - 2 * var(--console-inset)));
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid color-mix(in srgb, var(--sv-violet, #b98cff) 42%, transparent);
+  border-radius: var(--sv-radius-lg, 20px);
+  background: var(--sv-surface-strong, rgba(11, 16, 29, 0.9));
+  box-shadow: 0 1.25rem 4rem color-mix(in srgb, var(--sv-night, #070b14) 72%, transparent);
+  color: var(--sv-text, #eef2f8);
+  font: 0.8125rem / 1.45 var(--sv-font-ui, system-ui, sans-serif);
+  backdrop-filter: blur(14px);
 }
 
-.python-console[hidden] { display: none; }
+.python-console[hidden],
+.python-console [hidden] { display: none; }
 
 .python-console-toolbar,
+.python-console-loading,
+.python-console-composer {
+  padding: 0.75rem clamp(0.75rem, 1.4vw, 1.25rem);
+}
+
+.python-console-toolbar,
+.python-console-identity,
+.python-console-actions,
 .python-console-loading {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.5rem;
 }
 
-.python-console-toolbar strong { margin-inline-end: auto; }
-.python-console-loading { color: #aabbd1; }
-.python-console-loading span { flex-basis: 100%; overflow-wrap: anywhere; }
-.python-console progress { width: 100%; height: 0.5rem; accent-color: #6eaeae; }
+.python-console-toolbar,
+.python-console-loading { flex-wrap: wrap; }
+.python-console-toolbar { border-bottom: 1px solid var(--sv-border-soft, rgba(238, 242, 248, 0.12)); }
+.python-console-identity { flex: 1 1 12rem; }
+
+.python-console-identity h2,
+.python-console-identity p,
+.python-console-hints { margin: 0; }
+
+.python-console-identity h2 { font-size: 1rem; font-weight: 600; }
+
+.python-console-identity p,
+.python-console-loading,
+.python-console-hints {
+  color: var(--sv-muted, #a9b4c8);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.python-console-icon,
+.python-console .python-console-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+}
+
+.python-console-icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid color-mix(in srgb, var(--sv-violet, #b98cff) 48%, transparent);
+  border-radius: var(--sv-radius, 14px);
+  background: color-mix(in srgb, var(--sv-violet, #b98cff) 16%, transparent);
+  color: var(--sv-violet-soft, #dccbff);
+}
+
+.python-console svg { flex: none; width: 1.125rem; height: 1.125rem; }
+
+.python-console-state {
+  --state-accent: var(--sv-violet-soft, #dccbff);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--state-accent) 12%, transparent);
+  color: var(--state-accent);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.python-console-state[data-state="ready"] { --state-accent: var(--sv-cyan-soft, #bff5fb); }
+.python-console-state[data-state="failed"] { --state-accent: var(--sv-amber-soft, #ffd9a8); }
+
+.python-console-state::before {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.python-console button {
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--sv-border-soft, rgba(238, 242, 248, 0.12));
+  border-radius: var(--sv-radius, 14px);
+  background: transparent;
+  color: inherit;
+  font: 600 0.8125rem / 1.2 var(--sv-font-ui, system-ui, sans-serif);
+  cursor: pointer;
+}
+
+.python-console button:hover:not(:disabled) { background: var(--sv-border-soft, rgba(238, 242, 248, 0.12)); }
+
+.python-console button:disabled {
+  color: var(--sv-muted, #a9b4c8);
+  cursor: default;
+}
+
+.python-console .python-console-stop:not(:disabled) {
+  border-color: color-mix(in srgb, var(--sv-red, #ff6a5a) 60%, transparent);
+  color: var(--sv-red, #ff6a5a);
+}
+
+.python-console .python-console-stop:hover:not(:disabled),
+.python-console-examples button[data-tone="red"]:hover:not(:disabled) {
+  border-color: var(--sv-red, #ff6a5a);
+  background: color-mix(in srgb, var(--sv-red, #ff6a5a) 8%, transparent);
+}
+
+.python-console .python-console-close { width: 44px; height: 44px; }
+.python-console .python-console-close svg { width: 1rem; height: 1rem; }
+
+.python-console :focus-visible,
+.python-console-prompt:focus-within {
+  outline: 2px solid var(--sv-violet-soft, #dccbff);
+  outline-offset: 2px;
+}
+
+.python-console-details { flex: 1 1 8rem; }
+.python-console-details:empty { display: none; }
+
+.python-console progress {
+  flex: 1 0 100%;
+  height: 0.375rem;
+  accent-color: var(--sv-violet, #b98cff);
+}
 
 .python-console-log,
 .python-console-prompt {
-  font: 0.8125rem / 1.4 ui-monospace, monospace;
+  font: 0.875rem / 1.6 var(--sv-font-mono, monospace);
 }
 
 .python-console-log {
+  flex: 1 1 auto;
+  min-height: 4rem;
   overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0.875rem clamp(0.75rem, 1.4vw, 1.25rem);
+  color: var(--sv-muted, #a9b4c8);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  border-top: 1px solid #31415a;
-  padding-top: 0.35rem;
-  color: #c9d9ec;
+  tab-size: 4;
 }
 
-.python-console-command,
-.python-console-prompt > span { color: #9ee5d9; }
-.python-console-error { color: #ff9c9c; }
+.python-console-log:focus-visible { outline-offset: -2px; }
+.python-console-log > div + div { margin-top: 0.375rem; }
+.python-console-command { color: var(--sv-text, #eef2f8); }
+.python-console-error { color: var(--sv-red, #ff6a5a); }
 
-.python-console-prompt { display: flex; gap: 0.5rem; }
-.python-console textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 1.3rem;
-  max-height: 6rem;
-  resize: vertical;
-  border: 1px solid #31415a;
-  border-radius: 0.25rem;
-  background: #141d2d;
-  color: inherit;
-  font: inherit;
+.python-console-success {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--sv-radius, 14px);
+  background: color-mix(in srgb, var(--sv-cyan, #7fe6f2) 8%, transparent);
+  color: var(--sv-cyan-soft, #bff5fb);
 }
 
-@media (max-width: 36rem) {
-  .python-console { height: min(17rem, 55vh); }
-  .python-console textarea { height: 2.5rem; }
+.python-console-success svg { width: 0.875rem; height: 0.875rem; }
+
+.python-token-prompt,
+.python-console-prompt > span { color: var(--sv-violet, #b98cff); }
+.python-token-keyword { color: var(--sv-violet-soft, #dccbff); font-weight: 600; }
+.python-token-continuation,
+.python-token-comment { color: var(--sv-muted, #a9b4c8); }
+.python-token-number { color: var(--sv-amber, #ffb86b); }
+.python-token-string { color: var(--sv-amber-soft, #ffd9a8); }
+.python-token-call { color: var(--sv-cyan, #7fe6f2); }
+
+.python-console-composer {
+  display: grid;
+  gap: 0.625rem;
+  border-top: 1px solid var(--sv-border-soft, rgba(238, 242, 248, 0.12));
 }
 
 .python-console-examples {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
+  gap: 0.375rem;
 }
+
+.python-console-examples button {
+  --example-accent: var(--sv-violet-soft, #dccbff);
+  border-color: color-mix(in srgb, var(--example-accent) 34%, transparent);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--example-accent) 8%, transparent);
+  color: var(--example-accent);
+  font-weight: 500;
+}
+
+.python-console-examples button[data-tone="amber"] { --example-accent: var(--sv-amber-soft, #ffd9a8); }
+.python-console-examples button[data-tone="cyan"] { --example-accent: var(--sv-cyan-soft, #bff5fb); }
+.python-console-examples button[data-tone="red"] { --example-accent: var(--sv-red, #ff6a5a); }
+
+.python-console-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+
+.python-console-prompt {
+  display: flex;
+  flex: 1 1 12rem;
+  gap: 0.625rem;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--sv-violet, #b98cff) 50%, transparent);
+  border-radius: var(--sv-radius, 14px);
+  background: color-mix(in srgb, var(--sv-violet, #b98cff) 5%, transparent);
+}
+
+.python-console textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 8rem;
+  padding: 0;
+  resize: vertical;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  tab-size: 4;
+}
+
+.python-console textarea:focus-visible { outline: none; }
+.python-console textarea::placeholder { color: var(--sv-muted, #a9b4c8); opacity: 1; }
+
+.python-console .python-console-run {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  min-height: 44px;
+  padding-inline: 0.875rem;
+  border-color: transparent;
+  background: var(--sv-violet, #b98cff);
+  color: var(--sv-night, #070b14);
+  font-weight: 700;
+}
+
+.python-console .python-console-run:hover:not(:disabled) { background: var(--sv-violet-soft, #dccbff); }
+
+.python-console .python-console-run:disabled {
+  border-color: var(--sv-border-soft, rgba(238, 242, 248, 0.12));
+  background: transparent;
+  color: var(--sv-muted, #a9b4c8);
+}
+
+.python-console-run kbd { font: 500 0.6875rem var(--sv-font-mono, monospace); }
 
 :has(> .xray-panel:not([hidden])) > .python-console {
-  inset: 0.5rem auto auto 0.5rem;
-  width: min(27rem, calc(100% - 24rem));
+  inset-inline: var(--console-inset) auto;
+  width: min(38.75rem, calc(100% - min(30rem, 60%) - 2 * var(--console-inset)));
 }
 
-@media (max-width: 52rem) {
+@media (max-width: 44rem) {
   :has(> .xray-panel:not([hidden])) > .python-console {
-    inset: auto auto 0.5rem 0.5rem;
-    width: min(27rem, calc(100% - 1rem));
-    height: min(16rem, 51%);
+    inset: 50% var(--console-inset) var(--console-inset) auto;
+    width: min(38.75rem, calc(100% - 2 * var(--console-inset)));
   }
 
-  :has(> .python-console:not([hidden])) > .xray-panel { max-height: calc(48% - 0.5rem); }
-}
-
-.touch-device .python-console:not([hidden]) {
-  inset: 0 auto auto 0;
-  width: 100%;
-  max-height: 100%;
-  height: 100%;
-  overflow: auto;
-  grid-template-rows: auto auto minmax(2.5rem, 1fr) auto auto;
+  :has(> .python-console:not([hidden])) > .xray-panel { bottom: 50%; }
 }
 
 .touch-device .python-console button { min-height: 44px; touch-action: manipulation; }
-.touch-device .python-console textarea { min-height: 44px; font-size: 16px; }
+.touch-device .python-console textarea { font-size: 16px; }
+
+.touch-device .python-console {
+  --console-inset: max(0.5rem, env(safe-area-inset-top), env(safe-area-inset-right),
+    env(safe-area-inset-bottom), env(safe-area-inset-left));
+}

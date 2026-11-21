@@ -5,6 +5,7 @@ import { CADENCE_SOURCE, formatXRayReport, type XRayReport } from "@app/engine/x
 import type { TimerReliability } from "@app/ports/frame-metrics";
 import { JFA_JUMPS, type DebugView } from "@app/ports/renderer-debug";
 import type { DemoScreen } from "../demo-screen";
+import { passBarWidth } from "./pass-bar-width";
 import "./xray.css";
 
 const LABELS: Record<DebugView, string> = {
@@ -25,6 +26,14 @@ const TIMER_LABELS: Record<TimerReliability, string> = {
   unreliable: "GPU-таймеры ненадёжны по сравнению с sync-замером",
   reliable: "GPU-таймеры проверены sync-замером",
 };
+const PROBE_PASS = "P12 probe";
+
+interface PassCells {
+  readonly bar: HTMLSpanElement;
+  readonly time: HTMLSpanElement;
+  readonly source: HTMLTableCellElement;
+  readonly lighting: boolean;
+}
 
 interface Cadence {
   readonly cpuP95: number | null;
@@ -35,6 +44,10 @@ interface Cadence {
 
 function ms(value: number | null): string {
   return value === null ? "—" : `${value.toFixed(2)} мс`;
+}
+
+function timeText(value: number | null): string {
+  return value === null ? "—" : value > 0 && value < 0.01 ? "<0.01" : value.toFixed(2);
 }
 
 function slider(label: string): HTMLInputElement {
@@ -58,6 +71,7 @@ export class XRayPanel {
   private readonly closeButton = button("×");
   private readonly openError = document.createElement("span");
   private readonly viewButtons = new Map<DebugView, HTMLButtonElement>();
+  private readonly viewPanel = document.createElement("div");
   private readonly layers = document.createElement("div");
   private readonly albedo = button("Альбедо");
   private readonly emission = button("Эмиссия");
@@ -68,7 +82,7 @@ export class XRayPanel {
   private readonly cascadeSlider = slider("Индекс каскада");
   private readonly jfaSlider = slider("Шаг прыжка JFA");
   private readonly bounce = button("Отскок");
-  private readonly amortize = button("Амортизация верхних каскадов");
+  private readonly amortize = button("Амортизация");
   private readonly stress = button("100 огней");
   private readonly stressTimes = document.createElement("p");
   private readonly caption = document.createElement("p");
@@ -77,7 +91,9 @@ export class XRayPanel {
   private readonly cadence = document.createElement("p");
   private readonly timer = document.createElement("p");
   private readonly rows = document.createElement("tbody");
-  private readonly passCells = new Map<string, { time: HTMLTableCellElement; source: HTMLTableCellElement }>();
+  private readonly passCells = new Map<string, PassCells>();
+  private readonly lightingTotal = document.createElement("span");
+  private readonly frameTotal = document.createElement("span");
   private readonly measure = button("Замерить проходы (с синхронизацией)");
   private readonly syncStatus = document.createElement("p");
   private readonly copyStatus = document.createElement("p");
@@ -109,6 +125,7 @@ export class XRayPanel {
 
     const heading = document.createElement("h2");
     heading.textContent = "Рентген движка";
+    this.closeButton.className = "sv-button sv-button--ghost xray-close";
     this.closeButton.setAttribute("aria-label", "Закрыть рентген");
     this.closeButton.addEventListener("click", this.togglePanel);
     const header = document.createElement("div");
@@ -116,11 +133,18 @@ export class XRayPanel {
     header.append(heading, this.closeButton);
 
     const views = document.createElement("div");
-    views.className = this.layers.className = this.cascades.className = "xray-options";
-    views.setAttribute("role", "group");
+    views.className = this.layers.className = "xray-options";
+    views.setAttribute("role", "tablist");
     views.setAttribute("aria-label", "Вид рентгена");
+    views.addEventListener("keydown", this.onTabKeyDown);
+    this.viewPanel.className = "xray-view";
+    this.viewPanel.id = "xray-view-panel";
+    this.viewPanel.setAttribute("role", "tabpanel");
     for (const view of xray.renderer.views) {
       const option = button(LABELS[view]);
+      option.id = `xray-view-${view}`;
+      option.setAttribute("role", "tab");
+      option.setAttribute("aria-controls", this.viewPanel.id);
       this.bindOption(option, () => xray.selectView(view));
       this.viewButtons.set(view, option);
       views.append(option);
@@ -132,35 +156,57 @@ export class XRayPanel {
     this.layers.append(this.albedo, this.emission);
     this.previous.setAttribute("aria-label", "Предыдущий каскад");
     this.next.setAttribute("aria-label", "Следующий каскад");
+    this.index.className = "xray-index";
     this.index.setAttribute("aria-live", "polite");
     this.bindOption(this.previous, () => xray.stepCascade(-1));
     this.bindOption(this.next, () => xray.stepCascade(1));
-    this.cascades.append(this.previous, this.index, this.next, this.cascadeSlider);
+    const steps = document.createElement("div");
+    steps.className = "xray-cascade-steps";
+    steps.append(this.previous, this.next);
+    this.cascades.className = "xray-cascades";
+    this.cascades.append(this.index, steps, this.cascadeSlider);
     this.cascadeSlider.addEventListener("input", () => this.choose(() => xray.selectCascade(this.cascadeSlider.valueAsNumber)));
     this.jfaSlider.max = String(JFA_JUMPS.length - 1);
     this.jfaSlider.addEventListener("input", () => this.choose(() => xray.selectJump(this.jfaSlider.valueAsNumber)));
     const toggles = document.createElement("div");
-    toggles.className = "xray-options";
+    toggles.className = "xray-toggles";
+    this.amortize.setAttribute("aria-label", "Амортизация верхних каскадов");
     this.bindOption(this.bounce, () => xray.toggleBounce());
     this.bindOption(this.amortize, () => xray.toggleAmortize());
     this.bindOption(this.stress, () => {
       xray.toggleStress();
       if (xray.stressEnabled) measureStress?.();
     });
-    this.stress.hidden = !xray.canStress;
+    toggles.append(this.bounce, this.amortize);
+    const stress = document.createElement("div");
+    stress.className = "xray-stress";
+    stress.hidden = !xray.canStress;
+    this.stress.className = "sv-button sv-button--primary";
     this.stressTimes.setAttribute("aria-live", "polite");
-    toggles.append(this.bounce, this.amortize, this.stress);
+    this.stressTimes.title = "Синхронный замер P3–P8 до и после включения огней";
+    stress.append(this.stress, this.stressTimes);
 
+    const timings = document.createElement("div");
+    timings.className = "xray-timings";
+    const timingsHeading = document.createElement("h3");
+    timingsHeading.textContent = "Проходы кадра";
     const table = document.createElement("table");
     table.setAttribute("aria-label", "Тайминги проходов");
     const row = table.createTHead().insertRow();
-    for (const label of ["Проход", "Время", "Источник"]) {
+    for (const label of ["Проход", "Время, мс", "Источник"]) {
       const cell = document.createElement("th");
       cell.scope = "col";
       cell.textContent = label;
       row.append(cell);
     }
     table.append(this.rows);
+    const totals = document.createElement("p");
+    totals.className = "xray-totals";
+    this.frameTotal.title = "Сумма измеренных проходов P1–P11";
+    totals.append(this.lightingTotal, this.frameTotal);
+    timings.append(timingsHeading, table, totals);
+    this.settings.className = this.cadence.className = "xray-metadata";
+    this.measure.className = "sv-button sv-button--ghost xray-measure";
     this.measure.disabled = true;
     this.measure.addEventListener("click", (event) => {
       if (event.detail > 0) this.focusCanvas();
@@ -168,18 +214,22 @@ export class XRayPanel {
     });
     this.reportField.hidden = true;
     this.reportField.readOnly = true;
+    this.reportField.className = "xray-report";
     this.reportField.setAttribute("aria-label", "Строка отчёта");
     const copy = button("Скопировать отчёт");
+    copy.className = "sv-button sv-button--ghost xray-copy";
     copy.addEventListener("click", (event) => { void this.copyReport(event.detail > 0); });
     const actions = document.createElement("div");
-    actions.className = "xray-options";
-    actions.append(this.measure, copy);
+    actions.className = "xray-actions";
+    actions.append(copy, this.timer);
     this.caption.className = "xray-caption";
+    this.rayLegend.className = "xray-ray-legend";
     this.rayLegend.textContent = "Точка — попадание, крест — вылет из зоны, рамка — конец интервала. Масштаб лучей зависит от каскада.";
     this.syncStatus.setAttribute("aria-live", "polite");
     this.copyStatus.setAttribute("aria-live", "polite");
-    panel.append(header, views, this.layers, this.jfaSlider, this.cascades, this.caption, this.rayLegend, toggles, this.stressTimes, this.settings, this.cadence,
-      this.timer, table, actions, this.syncStatus, this.reportField, this.copyStatus);
+    this.viewPanel.append(this.layers, this.jfaSlider, this.cascades, this.caption, this.rayLegend);
+    panel.append(header, views, this.viewPanel, toggles, stress, timings, actions, this.measure,
+      this.syncStatus, this.reportField, this.copyStatus, this.settings, this.cadence);
     screen.stage.append(panel);
     this.updateView();
     window.addEventListener("keydown", this.onKeyDown, true);
@@ -224,22 +274,61 @@ export class XRayPanel {
     this.timer.textContent = TIMER_LABELS[renderer.timerReliability]
       + (view !== "final" && renderer.timerReliability === "reliable" && timings.source !== "sync-замер"
         ? ". GPU-замеры обновляются в виде «Итог»." : "");
-    for (const [pass, time] of Object.entries(timings.passesMs)) {
+    const passes = timings.passesMs;
+    let max = 0;
+    let lighting: number | null = null;
+    let frame: number | null = null;
+    for (const pass in passes) {
+      if (pass === PROBE_PASS) continue;
+      const time = passes[pass];
       const cells = this.passCells.get(pass) ?? this.addPass(pass);
-      cells.time.textContent = ms(time);
-      cells.source.textContent = pass.startsWith("P12") && renderer.probeReadbackEvery
-        ? `Асинхронный readback · каждые ${renderer.probeReadbackEvery} кадра · без ожидания`
-        : time === null ? "—" : timings.source;
+      cells.time.textContent = timeText(time);
+      cells.source.textContent = time === null ? "—" : timings.source;
+      if (time === null) continue;
+      max = Math.max(max, time);
+      frame = (frame ?? 0) + time;
+      if (cells.lighting) lighting = (lighting ?? 0) + time;
     }
+    for (const pass in passes) {
+      if (pass === PROBE_PASS) continue;
+      const bar = this.passCells.get(pass)!.bar;
+      bar.style.width = `${passBarWidth(passes[pass], max)}%`;
+    }
+    const probe = this.passCells.get(PROBE_PASS) ?? this.addPass(PROBE_PASS);
+    const every = renderer.probeReadbackEvery;
+    probe.source.textContent = every ? `Асинхронный readback · каждые ${every} кадра` : "Не используется";
+    this.lightingTotal.textContent = `Свет P3–P8 · ${ms(lighting)}`;
+    this.frameTotal.textContent = `Кадр · ${ms(frame)}`;
   }
 
-  private addPass(pass: string): { time: HTMLTableCellElement; source: HTMLTableCellElement } {
+  private addPass(pass: string): PassCells {
     const row = this.rows.insertRow();
     const name = document.createElement("th");
     name.scope = "row";
-    name.textContent = pass;
+    const space = pass.indexOf(" ");
+    const number = document.createElement("span");
+    number.textContent = pass.slice(0, space);
+    name.append(number, pass.slice(space));
     row.append(name);
-    const cells = { time: row.insertCell(), source: row.insertCell() };
+    const track = document.createElement("span");
+    track.className = "xray-track";
+    track.setAttribute("aria-hidden", "true");
+    const bar = document.createElement("span");
+    bar.className = "xray-bar";
+    track.append(bar);
+    const time = document.createElement("span");
+    const value = document.createElement("div");
+    value.className = "xray-time";
+    value.append(track, time);
+    row.insertCell().append(value);
+    const passNumber = Number(pass.slice(1, space));
+    const lighting = passNumber >= 3 && passNumber <= 8;
+    if (lighting) row.className = "xray-lighting-pass";
+    if (pass === PROBE_PASS) {
+      row.className = "xray-async-pass";
+      time.textContent = "async";
+    }
+    const cells = { bar, time, source: row.insertCell(), lighting };
     this.passCells.set(pass, cells);
     return cells;
   }
@@ -272,6 +361,7 @@ export class XRayPanel {
     this.reportField.hidden = true;
     this.copyStatus.textContent = "";
     if (this.isOpen) {
+      this.panel.scrollTop = 0;
       this.returnFocus = trigger instanceof HTMLButtonElement && trigger !== this.toggle
         && this.screen.stage.contains(trigger) ? trigger : null;
       if (this.returnFocus) this.closeButton.focus({ preventScroll: true });
@@ -288,6 +378,11 @@ export class XRayPanel {
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || !this.available()) return;
     const focused = document.activeElement;
+    if (this.isOpen && focused === this.screen.canvas && event.code === "Tab" && !event.shiftKey) {
+      event.preventDefault();
+      this.closeButton.focus();
+      return;
+    }
     const hasFocus = focused === this.screen.canvas || focused === this.toggle || this.panel.contains(focused);
     const editing = focused?.closest("input, textarea, select, [contenteditable]");
     const action = actionForCode(event.code);
@@ -305,20 +400,42 @@ export class XRayPanel {
     }
   };
 
+  private readonly onTabKeyDown = (event: KeyboardEvent): void => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const { views } = this.xray.renderer;
+    const index = views.indexOf(this.xray.view);
+    let view: DebugView;
+    switch (event.key) {
+      case "ArrowLeft": view = views[(index + views.length - 1) % views.length]; break;
+      case "ArrowRight": view = views[(index + 1) % views.length]; break;
+      case "Home": view = views[0]; break;
+      case "End": view = views[views.length - 1]; break;
+      default: return;
+    }
+    event.preventDefault();
+    this.choose(() => this.xray.selectView(view));
+    this.viewButtons.get(view)?.focus();
+  };
+
   private focusCanvas(): void { this.screen.canvas.focus({ preventScroll: true }); }
 
   private refreshOptions(): void {
     this.bounce.setAttribute("aria-pressed", String(this.xray.bounce));
     this.amortize.setAttribute("aria-pressed", String(this.xray.amortize));
     this.stress.setAttribute("aria-pressed", String(this.xray.stressEnabled));
-    this.stressTimes.hidden = !this.xray.stressEnabled && this.xray.rcBefore === null;
-    this.stressTimes.textContent = `RC (sync) · без огней ${ms(this.xray.rcBefore)} · с огнями ${ms(this.xray.rcAfter)}`;
+    this.stressTimes.textContent = `RC ${timeText(this.xray.rcBefore)} → ${timeText(this.xray.rcAfter)} мс`;
   }
 
   private updateView(): void {
     const { view, layer, cascadeIndex, renderer } = this.xray;
     const lastCascade = renderer.cascadeLevels.length - 1;
-    for (const [name, option] of this.viewButtons) option.setAttribute("aria-pressed", String(name === view));
+    for (const [name, option] of this.viewButtons) {
+      const selected = name === view;
+      option.setAttribute("aria-selected", String(selected));
+      option.tabIndex = selected ? 0 : -1;
+      if (selected) this.viewPanel.setAttribute("aria-labelledby", option.id);
+    }
+    this.viewPanel.tabIndex = view === "distance" || view === "normals" ? 0 : -1;
     this.layers.hidden = view !== "scene";
     this.albedo.setAttribute("aria-pressed", String(layer === "albedo"));
     this.emission.setAttribute("aria-pressed", String(layer === "emission"));
@@ -374,7 +491,7 @@ export class XRayPanel {
       if (!this.isOpen) return;
       this.reportField.value = report;
       this.reportField.hidden = false;
-      this.reportField.focus({ preventScroll: true });
+      this.reportField.focus();
       this.reportField.select();
       this.copyStatus.textContent = "Строка выделена. Скопируйте её через Ctrl+C или ⌘C.";
     }

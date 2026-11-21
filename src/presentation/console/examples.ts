@@ -1,14 +1,14 @@
 export const EXAMPLES = [
   {
-    label: "Радуга", python: true, source: `from math import cos, sin, pi
+    label: "Радуга", tone: "amber", python: true, source: `from math import cos, sin, pi
 for i in range(7):
     a = pi * (i + 1) / 8
     world.light(player.x + 10*cos(a), player.y - 2 - 8*sin(a),
                 color=hsv(i*50, 0.95, 1), radius=1.1, power=0.65)`,
   },
-  { label: "Красные стены", python: false, source: 'world.material("stone", color="red")' },
+  { label: "Красные стены", tone: "red", python: false, source: 'world.material("stone", color="red")' },
   {
-    label: "Пробить к лаве", python: true, source: `depth = world.lava_y
+    label: "Пробить к лаве", tone: "amber", python: true, source: `depth = world.lava_y
 if depth is None:
     print("Под героем нет лавы. В Лавовой кузне встаньте над лавой.")
 else:
@@ -17,9 +17,9 @@ else:
         world.dig(player.x, y, 1)
         y += 1.5`,
   },
-  { label: "Светлячки", python: false, source: 'world.spawn("firefly", 60)' },
+  { label: "Светлячки", tone: "cyan", python: false, source: 'world.spawn("firefly", 60)' },
   {
-    label: "Рассвет", python: true, source: `dawn = 0
+    label: "Рассвет", tone: "amber", python: true, source: `dawn = 0
 world.sky("#17253d")
 def sunrise():
     global dawn
@@ -27,9 +27,9 @@ def sunrise():
     world.sky(hsv(223 - 188*dawn, 0.63, 0.24 + 0.76*dawn))
 every(0.1, sunrise)`,
   },
-  { label: "Рентген из Python", python: false, source: 'gi.view = "cascade"' },
+  { label: "Рентген из Python", tone: "cyan", python: false, source: 'gi.view = "cascade"' },
   {
-    label: "Орбита", python: true, source: `from math import cos, sin
+    label: "Орбита", tone: "violet", python: true, source: `from math import cos, sin
 angle = 0
 def orbit():
     global angle

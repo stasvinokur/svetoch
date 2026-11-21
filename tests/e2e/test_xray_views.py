@@ -1,6 +1,7 @@
 from io import BytesIO
 from itertools import combinations
 import json
+import re
 
 from PIL import Image, ImageChops
 from playwright.sync_api import expect
@@ -85,12 +86,20 @@ def test_xray_views_capture_distinct_pixels_and_close_to_final(demo_url, gi_page
     assert page.url == url
     expect(panel.get_by_text("Пресет low · RGBA8", exact=False)).to_be_visible()
     expect(panel.get_by_role("rowheader", name="P10 sprites")).to_be_attached()
+    page.keyboard.press("Tab")
+    expect(panel.get_by_role("button", name="Закрыть рентген")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(panel.get_by_role("tab", name="Итог", exact=True)).to_be_focused()
+    page.keyboard.press("Home")
+    scene = panel.get_by_role("tab", name="Сцена", exact=True)
+    expect(scene).to_be_focused()
+    expect(scene).to_have_attribute("aria-selected", "true")
 
     histograms = {}
     for view, label in [("final", "Итог"), ("scene", "Сцена"), ("distance", "Поле расстояний"), ("cascade", "Каскад")]:
-        option = panel.get_by_role("button", name=label, exact=True)
+        option = panel.get_by_role("tab", name=label, exact=True)
         option.click()
-        expect(option).to_have_attribute("aria-pressed", "true")
+        expect(option).to_have_attribute("aria-selected", "true")
         wait_for_frames(page)
         histograms[view] = screenshot_histogram(canvas, tmp_path / f"{view}.png")
     for first, second in combinations(histograms, 2):
@@ -131,7 +140,7 @@ def test_xray_reports_sync_timings_and_game_input_stays_live(demo_url, gi_page):
     page.keyboard.press("x")
     expect(panel).to_be_visible()
     expect(page.locator(".render-stats")).to_contain_text("RGBA")
-    panel.get_by_role("button", name="Сцена", exact=True).click()
+    panel.get_by_role("tab", name="Сцена", exact=True).click()
     panel.get_by_role("button", name="Эмиссия", exact=True).click()
     expect(panel.get_by_role("button", name="Эмиссия")).to_have_attribute("aria-pressed", "true")
     wait_for_frames(page)
@@ -151,6 +160,13 @@ def test_xray_reports_sync_timings_and_game_input_stays_live(demo_url, gi_page):
     expect(panel.get_by_text("Sync-замер завершён.")).to_be_visible(timeout=45_000)
     for name in ["P10 sprites", "P11 post"]:
         expect(panel.get_by_role("row").filter(has_text=name)).to_contain_text("sync-замер")
+    timings = panel.get_by_role("table", name="Тайминги проходов")
+    expect(timings.locator(".xray-bar")).to_have_count(12)
+    expect(timings.locator(".xray-lighting-pass .xray-bar")).to_have_count(6)
+    expect(timings.locator(".xray-bar[style*='100%']").first).to_be_visible()
+    probe = timings.get_by_role("row").filter(has_text="P12 probe")
+    expect(probe.get_by_role("cell", name="async", exact=True)).to_be_visible()
+    expect(probe.locator(".xray-bar")).to_have_css("background-image", re.compile("repeating-linear-gradient"))
 
     panel.get_by_role("button", name="Скопировать отчёт").click()
     fallback = panel.get_by_role("textbox", name="Строка отчёта")
@@ -159,7 +175,9 @@ def test_xray_reports_sync_timings_and_game_input_stays_live(demo_url, gi_page):
     assert "\r" not in line and "\n" not in line
     assert fallback.evaluate("field => field.selectionStart === 0 && field.selectionEnd === field.value.length")
     report = json.loads(line)
-    assert report["version"] == page.locator("header span").inner_text().removeprefix("v")
+    # The game screen has no page header any more; the version is shown in the menu footer.
+    shown = page.evaluate("document.querySelector('.game-menu-footer > span:last-child').textContent")
+    assert shown.removeprefix("v").split(" ")[0] == report["version"]
     assert report["browser"] and report["renderer"]
     assert report["preset"] == "potato"
     assert report["format"] in {"RGBA8", "RGBA16F"}
@@ -224,7 +242,7 @@ def test_xray_renders_jump_steps_far_cascades_and_normals(demo_url, gi_page, tmp
 
     histograms = {}
     for label, name in [("JFA по шагам", "jfa"), ("Только каскады ≥ k", "indirect"), ("Нормали", "normals")]:
-        panel.get_by_role("button", name=label, exact=True).click()
+        panel.get_by_role("tab", name=label, exact=True).click()
         if name == "indirect":
             panel.get_by_role("slider", name="Индекс каскада").press("ArrowRight")
         wait_for_frames(page)
@@ -232,7 +250,7 @@ def test_xray_renders_jump_steps_far_cascades_and_normals(demo_url, gi_page, tmp
         assert sum(value > 0.0001 for value in image) > 3
         histograms[name] = image
 
-    panel.get_by_role("button", name="JFA по шагам").click()
+    panel.get_by_role("tab", name="JFA по шагам").click()
     panel.get_by_role("slider", name="Шаг прыжка JFA").press("End")
     expect(panel.get_by_text("Прыжок 1 ячейка", exact=False)).to_be_visible()
     wait_for_frames(page)
@@ -258,7 +276,7 @@ def test_xray_probe_rays_follow_the_cursor(demo_url, gi_page, quality, format_ar
     expect(page.get_by_text("Отскок выкл")).to_be_visible()
     page.keyboard.press("F1")
     panel = page.locator("#xray-timing")
-    panel.get_by_role("button", name="Каскад", exact=True).click()
+    panel.get_by_role("tab", name="Каскад", exact=True).click()
     panel.get_by_role("slider", name="Индекс каскада").press("ArrowRight")
     expect(panel.get_by_role("slider", name="Индекс каскада")).to_have_value("1")
 
