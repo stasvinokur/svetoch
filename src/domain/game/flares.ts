@@ -1,4 +1,4 @@
-import { hsv } from "@domain/engine/lighting/color";
+import { hsv, linearToSrgb, type LinearColor } from "@domain/engine/lighting/color";
 import type { Terrain } from "./terrain";
 
 export const FLARE_LIMIT = 8;
@@ -11,6 +11,7 @@ export const FLARE_SPRITE_RGB = [0xff9b3e, 0x3df3ff, 0xff455c, 0xb276ff];
 const BODY_RADIUS = 3;
 const SPEED = 142;
 const GRAVITY = 185;
+const SCRIPT_COLOR = 255;
 
 export function selectFlareColor(current: number, pressed: number, wheel: number): number {
   return ((pressed >= 0 ? pressed : current) + wheel % 4 + 4) % 4;
@@ -22,6 +23,8 @@ export class Flares {
   readonly vx = new Float32Array(FLARE_LIMIT);
   readonly vy = new Float32Array(FLARE_LIMIT);
   readonly color = new Uint8Array(FLARE_LIMIT);
+  readonly lightColor = new Array<LinearColor>(FLARE_LIMIT);
+  readonly spriteRgb = new Uint32Array(FLARE_LIMIT);
   readonly power = new Float32Array(FLARE_LIMIT);
   private readonly age = new Float32Array(FLARE_LIMIT);
   private readonly serial = new Float64Array(FLARE_LIMIT);
@@ -32,7 +35,7 @@ export class Flares {
   private readonly pendingY = new Float32Array(FLARE_LIMIT);
   private readonly pendingVx = new Float32Array(FLARE_LIMIT);
   private readonly pendingVy = new Float32Array(FLARE_LIMIT);
-  private readonly pendingColor = new Uint8Array(FLARE_LIMIT);
+  private readonly pendingColor = new Array<number | LinearColor>(FLARE_LIMIT);
   private pendingHead = 0;
   private pendingCount = 0;
   private sequence = 0;
@@ -40,7 +43,7 @@ export class Flares {
 
   constructor(private readonly terrain: Terrain) {}
 
-  throwFrom(x: number, y: number, dx: number, dy: number, color: number): void {
+  throwFrom(x: number, y: number, dx: number, dy: number, color: number | LinearColor): void {
     const length = Math.hypot(dx, dy);
     if (length === 0) return;
     for (let i = 0; i < FLARE_LIMIT; i++) {
@@ -59,16 +62,46 @@ export class Flares {
     this.evictOldest();
   }
 
-  private ignite(i: number, x: number, y: number, vx: number, vy: number, color: number): void {
+  private ignite(i: number, x: number, y: number, vx: number, vy: number, color: number | LinearColor): void {
     this.x[i] = x;
     this.y[i] = y;
     this.vx[i] = vx;
     this.vy[i] = vy;
-    this.color[i] = color;
+    if (typeof color === "number") {
+      this.color[i] = color;
+      this.lightColor[i] = FLARE_COLORS[color];
+      this.spriteRgb[i] = FLARE_SPRITE_RGB[color];
+    } else {
+      this.color[i] = SCRIPT_COLOR;
+      this.lightColor[i] = color;
+      this.spriteRgb[i] = (Math.round(linearToSrgb(color.r) * 255) << 16)
+        | (Math.round(linearToSrgb(color.g) * 255) << 8) | Math.round(linearToSrgb(color.b) * 255);
+    }
     this.power[i] = 1;
     this.age[i] = this.eviction[i] = this.settled[i] = 0;
     this.serial[i] = ++this.sequence;
     this.count++;
+  }
+
+  clearScripted(): void {
+    for (let i = 0; i < FLARE_LIMIT; i++) {
+      if (this.serial[i] !== 0 && this.color[i] === SCRIPT_COLOR) {
+        this.serial[i] = this.power[i] = this.eviction[i] = 0;
+        this.count--;
+      }
+    }
+    let kept = 0;
+    for (let i = 0; i < this.pendingCount; i++) {
+      const index = (this.pendingHead + i) % FLARE_LIMIT;
+      if (typeof this.pendingColor[index] !== "number") continue;
+      const target = (this.pendingHead + kept++) % FLARE_LIMIT;
+      this.pendingX[target] = this.pendingX[index];
+      this.pendingY[target] = this.pendingY[index];
+      this.pendingVx[target] = this.pendingVx[index];
+      this.pendingVy[target] = this.pendingVy[index];
+      this.pendingColor[target] = this.pendingColor[index];
+    }
+    this.pendingCount = kept;
   }
 
   private evictOldest(): void {

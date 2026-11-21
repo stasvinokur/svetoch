@@ -23,7 +23,12 @@ from tools.serve_like_host import DEFAULT_PROFILE
 
 STARTUP_WARNING = 3 * 1024**2
 STARTUP_LIMIT = 10 * 1024**2
-LAZY_PREFIXES = ("py/",)
+LAZY_PREFIXES = ("py/", "assets/python/")
+PYODIDE_DIRECTORY = re.compile(r"py/[0-9]+\.[0-9]+\.[0-9]+")
+PYODIDE_FILES = {
+    "pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm",
+    "python_stdlib.data", "pyodide-lock.json", "pyodide-license.html",
+}
 ROOT_FILES = {"index.html", "version.json"}
 VITE_MANIFEST = ".vite/manifest.json"
 NAME = re.compile(r"[a-z0-9_-][a-z0-9._-]*")
@@ -113,7 +118,8 @@ def plan_archive(files: Mapping[str, int], allowed_extensions: frozenset[str]) -
         name = PurePosixPath(path)
         if name.suffix not in allowed_extensions:
             raise ValueError(f"Расширение вне белого списка хостинга: {path}")
-        if path not in ROOT_FILES and not HASHED_NAME.fullmatch(name.name):
+        pinned_pyodide = name.name in PYODIDE_FILES and PYODIDE_DIRECTORY.fullmatch(name.parent.as_posix())
+        if path not in ROOT_FILES and not pinned_pyodide and not HASHED_NAME.fullmatch(name.name):
             raise ValueError(f"В имени файла нет хеша: {path}")
 
     startup = sum(size for path, size in files.items() if not path.startswith(LAZY_PREFIXES))

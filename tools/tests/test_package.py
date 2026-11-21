@@ -97,6 +97,8 @@ def test_packages_bootstrap_and_normalizes_asset_references(project):
     ("assets/.hidden-abcdef12.js", "Недопустимое имя"),
     ("assets/.hidden/file-abcdef12.js", "Недопустимое имя"),
     ("assets/plain.png", "В имени файла нет хеша"),
+    ("py/unversioned/pyodide.js", "В имени файла нет хеша"),
+    ("py/314.0.8/extra.js", "В имени файла нет хеша"),
 ])
 def test_refuses_invalid_files_without_replacing_dist(project, extra, message):
     dist = project / "dist"
@@ -153,3 +155,34 @@ def test_budget_boundaries_are_inclusive(size, warning):
     assert plan.startup_warning is warning
     assert plan.startup_bytes == size
     assert plan.total_bytes == 2 * size
+
+
+def test_packages_pinned_pyodide_files_and_lazy_hashed_worker(project):
+    dist = project / "dist"
+    paths = {
+        "py/314.0.8/pyodide.js",
+        "py/314.0.8/pyodide.asm.js",
+        "py/314.0.8/pyodide.asm.wasm",
+        "py/314.0.8/python_stdlib.data",
+        "py/314.0.8/pyodide-lock.json",
+        "py/314.0.8/pyodide-license.html",
+    }
+    for name in paths:
+        file = dist / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(name.encode())
+    worker = dist / "assets/python/py.worker-AbCdEf_1.js"
+    worker.parent.mkdir()
+    worker.write_bytes(b"worker")
+    with (dist / ENTRY).open("a") as entry:
+        entry.write(f'import("./python/{worker.name}");')
+
+    archive, plan = package_build(project, COMMIT, BUILT_AT)
+    with ZipFile(archive) as zipped:
+        for name in paths:
+            assert zipped.read(name) == name.encode()
+        packaged_worker = "assets/python/py.worker-4162436445665f31.js"
+        assert zipped.read(packaged_worker) == b"worker"
+        build = json.loads(zipped.read("version.json"))
+        assert Path(packaged_worker).name.encode() in zipped.read(build["entry"])
+    assert plan.total_bytes - plan.startup_bytes == sum(len(name) for name in paths) + len(b"worker")

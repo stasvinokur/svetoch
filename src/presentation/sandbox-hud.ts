@@ -16,6 +16,7 @@ const TIMER_LABELS: Record<TimerReliability, string> = {
 function ms(value: number | null): string { return value === null ? "—" : value.toFixed(2); }
 
 export class SandboxHud {
+  readonly panel = document.createElement("div");
   readonly preset = document.createElement("select");
   readonly format = document.createElement("select");
   readonly material = document.createElement("select");
@@ -32,7 +33,7 @@ export class SandboxHud {
   private previousTick = 0;
 
   constructor(screen: DemoScreen, preset: LightingPreset, forceByte: boolean, software: boolean, benchmark: boolean, sandbox: boolean) {
-    const panel = document.createElement("div");
+    const panel = this.panel;
     panel.className = "sandbox-panel";
     for (const key of Object.keys(LIGHTING_PRESETS)) {
       this.preset.add(key === "low" ? this.lowOption : new Option(key[0].toUpperCase() + key.slice(1), key));

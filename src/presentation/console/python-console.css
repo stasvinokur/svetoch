@@ -1,0 +1,69 @@
+.python-console {
+  position: absolute;
+  z-index: 1;
+  inset: 0.5rem 0.5rem auto auto;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  width: min(27rem, calc(100% - 1rem));
+  height: min(19rem, calc(100% - 1rem));
+  box-sizing: border-box;
+  padding: 0.65rem;
+  border: 1px solid #586179;
+  border-radius: 0.35rem;
+  background: #0d111af5;
+  color: #e1edfa;
+  font-size: 0.8125rem;
+}
+
+.python-console[hidden] { display: none; }
+
+.python-console-toolbar,
+.python-console-loading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.python-console-toolbar strong { margin-inline-end: auto; }
+.python-console-loading { color: #aabbd1; }
+.python-console-loading span { flex-basis: 100%; overflow-wrap: anywhere; }
+.python-console progress { width: 100%; height: 0.5rem; accent-color: #6eaeae; }
+
+.python-console-log,
+.python-console-prompt {
+  font: 0.8125rem / 1.4 ui-monospace, monospace;
+}
+
+.python-console-log {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-top: 1px solid #31415a;
+  padding-top: 0.35rem;
+  color: #c9d9ec;
+}
+
+.python-console-command,
+.python-console-prompt > span { color: #9ee5d9; }
+.python-console-error { color: #ff9c9c; }
+
+.python-console-prompt { display: flex; gap: 0.5rem; }
+.python-console textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.3rem;
+  max-height: 6rem;
+  resize: vertical;
+  border: 1px solid #31415a;
+  border-radius: 0.25rem;
+  background: #141d2d;
+  color: inherit;
+  font: inherit;
+}
+
+@media (max-width: 36rem) {
+  .python-console { height: min(17rem, 55vh); }
+  .python-console textarea { height: 2.5rem; }
+}

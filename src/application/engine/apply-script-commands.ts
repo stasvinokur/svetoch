@@ -1,0 +1,36 @@
+import { validateScriptBatch, type ScriptCommand } from "@domain/engine/scripting/script-command";
+import type { ScriptEvent, ScriptRuntime } from "../ports/script-runtime";
+
+export class ApplyScriptCommands {
+  private readonly pending: ScriptCommand[] = [];
+  private lightCount = 0;
+
+  constructor(
+    private readonly runtime: ScriptRuntime,
+    private readonly width: number,
+    private readonly height: number,
+    private readonly pixelsPerUnit: number,
+    private readonly apply: (command: ScriptCommand) => void,
+  ) {}
+
+  run(source: string, emit: (event: ScriptEvent) => void): void {
+    this.runtime.run(source, (event) => {
+      if (event.type === "complete") {
+        try {
+          const batch = validateScriptBatch(event.commands, this.width, this.height, this.pixelsPerUnit, this.lightCount);
+          for (const command of batch.commands) this.pending.push(command);
+          this.lightCount = batch.lightCount;
+        } catch (error) {
+          emit({ type: "error", text: error instanceof Error ? error.message : String(error) });
+          return;
+        }
+      }
+      emit(event);
+    });
+  }
+
+  readonly beginStep = (): void => {
+    for (let i = 0; i < this.pending.length; i++) this.apply(this.pending[i]);
+    this.pending.length = 0;
+  };
+}

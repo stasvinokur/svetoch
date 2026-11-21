@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { InputAction, InputState } from "@app/dto/input-state";
 import { KeyboardPointerInput } from "@infra/browser/keyboard-pointer-input";
 
-function setup() {
+function setup(isConsoleOpen?: () => boolean) {
   const canvas = Object.assign(new EventTarget(), {
     width: 640,
     height: 360,
@@ -19,7 +19,7 @@ function setup() {
   vi.stubGlobal("window", browserWindow);
   vi.stubGlobal("document", browserDocument);
 
-  const input = new KeyboardPointerInput(canvas as unknown as HTMLCanvasElement);
+  const input = new KeyboardPointerInput(canvas as unknown as HTMLCanvasElement, isConsoleOpen);
   const state = new InputState();
   return { canvas, browserWindow, browserDocument, input, state };
 }
@@ -49,6 +49,23 @@ test("delivers a keyboard tap once while keeping the held actions intact", () =>
   input.read(state);
   expect(state.wasPressed(InputAction.jump)).toBe(false);
   expect(state.actions).toBe(InputAction.moveRight);
+});
+
+test("opening the console discards held and pending game input and keeps the cursor position", () => {
+  let opened = false;
+  const { canvas, browserWindow, input, state } = setup(() => opened);
+  key(browserWindow, "keydown", "KeyD");
+  pointer(canvas, "pointerdown");
+  opened = true;
+  key(browserWindow, "keydown", "KeyF");
+  input.read(state);
+  expect(state.actions).toBe(0);
+  expect(state.pressed).toBe(0);
+  expect(state.cursorX).toBeCloseTo(10 / 640);
+  expect(state.cursorY).toBeCloseTo(20 / 360);
+  opened = false;
+  input.read(state);
+  expect(state.actions).toBe(0);
 });
 
 test("keeps a repeating key held without emitting another press", () => {

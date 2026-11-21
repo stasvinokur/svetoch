@@ -10,6 +10,8 @@ export class KeyboardPointerInput implements InputSource {
   private throwPointerId: number | undefined;
   private pointerX = 0;
   private pointerY = 0;
+  private cursorX = -1;
+  private cursorY = -1;
   private aimX = 0;
   private aimY = 0;
   private pointerPressed = false;
@@ -28,17 +30,22 @@ export class KeyboardPointerInput implements InputSource {
     canvas.addEventListener("wheel", this.onWheel, { ...options, passive: false });
     canvas.addEventListener("pointerdown", this.onPointerDown, options);
     canvas.addEventListener("pointermove", this.onPointerMove, options);
+    canvas.addEventListener("pointerleave", this.clearCursor, options);
     window.addEventListener("pointerup", this.onPointerEnd, options);
     window.addEventListener("pointercancel", this.onPointerEnd, options);
     canvas.addEventListener("lostpointercapture", this.onPointerEnd, options);
   }
 
   read(state: InputState): void {
+    if (this.isConsoleOpen() && (this.keyboardActions || this.throwPointerId !== undefined
+        || this.pressed || this.wheel)) this.clearActions();
     state.actions = this.keyboardActions | (this.throwPointerId === undefined ? 0 : InputAction.throw);
     state.pressed = this.pressed;
     this.pressed = 0;
     state.pointerX = this.pointerX;
     state.pointerY = this.pointerY;
+    state.cursorX = this.cursorX;
+    state.cursorY = this.cursorY;
     state.aimX = this.aimX;
     state.aimY = this.aimY;
     state.pointerPressed = this.pointerPressed;
@@ -84,7 +91,14 @@ export class KeyboardPointerInput implements InputSource {
   };
 
   private readonly onVisibilityChange = (): void => {
-    if (document.hidden) this.clearActions();
+    if (document.hidden) {
+      this.clearActions();
+      this.clearCursor();
+    }
+  };
+
+  private readonly clearCursor = (): void => {
+    this.cursorX = this.cursorY = -1;
   };
 
   private updatePointer(event: PointerEvent): boolean {
@@ -94,6 +108,10 @@ export class KeyboardPointerInput implements InputSource {
     const y = (event.clientY - bounds.top) / bounds.height;
     this.pointerX = x * this.canvas.width;
     this.pointerY = y * this.canvas.height;
+    if (x >= 0 && x < 1 && y >= 0 && y < 1) {
+      this.cursorX = x;
+      this.cursorY = y;
+    } else this.clearCursor();
     return true;
   }
 

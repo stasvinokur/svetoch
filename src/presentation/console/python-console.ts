@@ -1,0 +1,179 @@
+import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
+import type { ScriptEvent, ScriptRuntime, ScriptRuntimeState, ScriptSource } from "@app/ports/script-runtime";
+import "./python-console.css";
+
+const SOURCES: Record<ScriptSource, string> = {
+  own: "свой сервер", cdn: "CDN jsDelivr", "py-lite": "py-lite",
+};
+
+function button(label: string): HTMLButtonElement {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.textContent = label;
+  return element;
+}
+
+export class PythonConsole {
+  private readonly root = document.createElement("section");
+  private readonly log = document.createElement("div");
+  private readonly input = document.createElement("textarea");
+  private readonly status = document.createElement("span");
+  private readonly progress = document.createElement("progress");
+  private readonly stop = button("Стоп");
+  private readonly retry = button("Повторить");
+  private readonly history: string[] = [];
+  private historyIndex = 0;
+  private draft = "";
+  private running = false;
+  private started = false;
+  private announcedSource: ScriptSource | null = null;
+
+  constructor(
+    stage: HTMLElement,
+    private readonly runtime: ScriptRuntime,
+    private readonly commands: ApplyScriptCommands,
+    close: () => void,
+  ) {
+    this.root.id = "python-console";
+    this.root.className = "python-console";
+    this.root.setAttribute("aria-label", "Консоль Python");
+    this.root.hidden = true;
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "python-console-toolbar";
+    const title = document.createElement("strong");
+    title.textContent = "Python-консоль";
+    const closeButton = button("Закрыть");
+    toolbar.append(title, this.stop, closeButton);
+
+    const loading = document.createElement("div");
+    loading.className = "python-console-loading";
+    this.progress.max = 100;
+    this.progress.setAttribute("aria-label", "Загрузка Python");
+    this.status.setAttribute("aria-live", "polite");
+    loading.append(this.status, this.progress, this.retry);
+
+    this.log.className = "python-console-log";
+    this.log.setAttribute("role", "log");
+    this.log.setAttribute("aria-label", "Вывод Python");
+    this.log.tabIndex = 0;
+    this.append('world.light()\nworld.light(color="red")\nhelp() — справка');
+
+    const prompt = document.createElement("label");
+    prompt.className = "python-console-prompt";
+    const prefix = document.createElement("span");
+    prefix.textContent = ">>>";
+    prefix.setAttribute("aria-hidden", "true");
+    this.input.setAttribute("aria-label", "Код Python");
+    this.input.autocapitalize = "off";
+    this.input.spellcheck = false;
+    this.input.rows = 3;
+    this.input.addEventListener("keydown", this.onKeyDown);
+    prompt.append(prefix, this.input);
+
+    this.stop.addEventListener("click", () => {
+      this.runtime.interrupt();
+      this.input.focus();
+    });
+    this.retry.addEventListener("click", () => {
+      this.runtime.load();
+      this.input.focus();
+    });
+    closeButton.addEventListener("click", close);
+    this.root.append(toolbar, loading, this.log, prompt);
+    stage.append(this.root);
+    runtime.watch(this.updateState);
+  }
+
+  show(open: boolean): void {
+    this.root.hidden = !open;
+    if (!open) return;
+    if (!this.started) {
+      this.started = true;
+      this.runtime.load();
+    }
+    this.input.focus({ preventScroll: true });
+  }
+
+  interrupt(): boolean {
+    if (!this.running) return false;
+    this.runtime.interrupt();
+    return true;
+  }
+
+  private readonly updateState = (state: ScriptRuntimeState): void => {
+    const loading = state.status === "loading";
+    this.running = state.status === "running";
+    this.stop.disabled = !this.running;
+    this.retry.hidden = state.status !== "failed";
+    this.progress.hidden = !loading;
+    this.status.classList.toggle("python-console-error", state.error !== undefined);
+    const source = state.source ? SOURCES[state.source] : "";
+    if (state.status === "idle") {
+      this.status.textContent = "Подготовка Python…";
+    } else if (loading) {
+      const percent = state.total ? Math.floor(100 * state.loaded / state.total) : 0;
+      if (state.total) this.progress.value = percent;
+      else this.progress.removeAttribute("value");
+      const bytes = state.total
+        ? ` · ${state.loaded.toLocaleString("ru")} из ${state.total.toLocaleString("ru")} Б · ${percent}%` : "";
+      this.status.textContent = `Загрузка Python (${source})${bytes} · доступен py-lite`;
+    } else if (state.status === "failed") {
+      this.status.textContent = `${state.error} Доступен py-lite.`;
+    } else {
+      this.status.textContent = this.running ? "Выполняется…" : `Python готов · ${source}`;
+    }
+    if (state.source && (state.status === "ready" || state.status === "failed")
+        && state.source !== this.announcedSource) {
+      this.announcedSource = state.source;
+      this.append(state.source === "py-lite" ? "Используется py-lite." : `Python загружен · ${source}`);
+    }
+  };
+
+  private append(text: string, kind = ""): void {
+    const line = document.createElement("div");
+    line.textContent = text;
+    if (kind) line.className = `python-console-${kind}`;
+    this.log.append(line);
+    while (this.log.childElementCount > 400) this.log.firstElementChild?.remove();
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  private readonly onEvent = (event: ScriptEvent): void => {
+    if (event.type === "complete") {
+      if (event.result !== undefined) this.append(event.result);
+    } else this.append(event.text, event.type);
+  };
+
+  private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (event.isComposing) return;
+    event.stopPropagation();
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (this.running || event.repeat) return;
+      const source = this.input.value.trimEnd();
+      if (!source.trim()) return;
+      this.append(`>>> ${source}`, "command");
+      this.history.push(source);
+      if (this.history.length > 100) this.history.shift();
+      this.historyIndex = this.history.length;
+      this.draft = this.input.value = "";
+      this.commands.run(source, this.onEvent);
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const { value, selectionStart, selectionEnd } = this.input;
+      if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || selectionStart !== selectionEnd) return;
+      const up = event.key === "ArrowUp";
+      const boundary = up ? !value.slice(0, selectionStart).includes("\n") : !value.slice(selectionEnd).includes("\n");
+      if (!boundary) return;
+      const next = this.historyIndex + (up ? -1 : 1);
+      if (next < 0 || next > this.history.length) return;
+      event.preventDefault();
+      if (this.historyIndex === this.history.length) this.draft = value;
+      this.historyIndex = next;
+      this.input.value = this.history[next] ?? this.draft;
+      const cursor = up ? this.input.value.indexOf("\n") : -1;
+      const end = cursor < 0 ? this.input.value.length : cursor;
+      this.input.setSelectionRange(end, end);
+    }
+  };
+}

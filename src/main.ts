@@ -1,5 +1,7 @@
+import { InputAction } from "@app/dto/input-state";
 import { RenderFrame } from "@app/dto/render-frame";
 import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
+import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality } from "@app/engine/quality-calibration";
 import { initialQuality, parsePreset, presetStep, QUALITY_STEPS, qualityPolicy, type QualityStep } from "@app/engine/quality-policy";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
@@ -10,6 +12,7 @@ import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { FixedStep } from "@domain/engine/sim/fixed-step";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
 import { formatVersion } from "@domain/game/version";
+import { BLOCK_SIZE } from "@domain/game/zone";
 import { BrowserZoneAssets } from "@infra/browser/browser-zone-assets";
 import { BenchmarkRun } from "@infra/browser/benchmark-run";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
@@ -27,6 +30,7 @@ import { QualityCalibrator } from "@infra/webgl2/rc/quality-calibrator";
 import { SyncBenchmark } from "@infra/webgl2/rc/sync-benchmark";
 import { WebglRenderer } from "@infra/webgl2/webgl-renderer";
 import { DemoScreen } from "@ui/demo-screen";
+import type { PythonConsole } from "@ui/console/python-console";
 import { SandboxHud } from "@ui/sandbox-hud";
 import { ZoneHud } from "@ui/zone-hud";
 import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
@@ -76,6 +80,66 @@ function startCore(screen: DemoScreen, context: GlContext): void {
   new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame).start();
 }
 
+function mountPythonConsole(screen: DemoScreen, hud: SandboxHud, game: ZoneScene): () => boolean {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "~ Консоль";
+  button.setAttribute("aria-controls", "python-console");
+  button.setAttribute("aria-expanded", "false");
+  hud.panel.append(button);
+  let open = false;
+  let loading = false;
+  let panel: PythonConsole | undefined;
+
+  const show = (next: boolean): void => {
+    open = next;
+    button.setAttribute("aria-expanded", String(open));
+    panel?.show(open);
+    if (!open) {
+      screen.canvas.focus({ preventScroll: true });
+      return;
+    }
+    if (loading || panel) return;
+    loading = true;
+    void Promise.all([
+      import("@infra/pyodide/browser-script-runtime"),
+      import("@app/engine/apply-script-commands"),
+      import("@ui/console/python-console"),
+    ]).then(([{ createScriptRuntime }, { ApplyScriptCommands }, { PythonConsole }]) => {
+      const runtime = createScriptRuntime();
+      const commands = new ApplyScriptCommands(runtime, game.world.width, game.world.height,
+        BLOCK_SIZE, game.applyScriptCommand);
+      game.beginScriptStep = commands.beginStep;
+      panel = new PythonConsole(screen.stage, runtime, commands, () => show(false));
+      panel.show(open);
+    }).catch((error) => {
+      show(false);
+      button.textContent = "~ Консоль · повторить";
+      console.warn("Не удалось открыть консоль", error);
+    }).finally(() => { loading = false; });
+  };
+
+  button.addEventListener("click", () => show(!open));
+  window.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const action = actionForCode(event.code);
+    const toggle = !event.ctrlKey && !event.altKey && !event.metaKey
+      && (action === InputAction.toggleConsole || event.key === "ё" || event.key === "Ё");
+    if (toggle || (open && action === InputAction.menu)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) show(toggle && !open);
+    } else if (open && event.ctrlKey && event.code === "KeyC" && panel?.interrupt()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    } else if (open && event.code === "F1") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  return () => open;
+}
+
 function startRadiance(
   screen: DemoScreen, context: GlContext, params: URLSearchParams, zone: LoadedZone | null,
 ): void {
@@ -99,7 +163,8 @@ function startRadiance(
   const extraLights = recording ? 19 : readInteger(params, "lights", 0, 0, MAX_EXTRA_LIGHTS);
   const requestedSeconds = readInteger(params, "seconds", 60, 1, 60);
   const seconds = zone ? requestedSeconds : Math.max(4, requestedSeconds);
-  const game = zone ? new ZoneScene(zone, player, recording ? null : new KeyboardPointerInput(canvas),
+  let consoleOpen: (() => boolean) | undefined;
+  const game = zone ? new ZoneScene(zone, player, recording ? null : new KeyboardPointerInput(canvas, () => consoleOpen?.() ?? false),
                                   seed, recording ? seconds : 0) : null;
   const sandbox = game ? null
     : new SandboxScene(recording ? null : new SandboxPointerInput(canvas), seed, extraLights, recording);
@@ -129,6 +194,7 @@ function startRadiance(
     scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity, zone?.liquid);
   const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
   const zoneHud = game && !recording ? new ZoneHud(screen.stage) : null;
+  if (game && !recording) consoleOpen = mountPythonConsole(screen, hud, game);
   let quality = initialQuality(step, clock.now());
   let active = false;
   let hasFrame = false;

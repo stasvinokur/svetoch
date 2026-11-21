@@ -28,7 +28,8 @@ test("clears counters without replacing or growing any backing arrays", () => {
   const arrays = Object.entries(frame).filter(([, value]) => ArrayBuffer.isView(value));
   frame.addSprite(1, 2, 3, 4, 0xffffffff, 15);
   frame.addSprite(0, 0, 0, 0, 0);
-  frame.addEmitter(1, 2, 3, 1, 0, 0, 2);
+  frame.addEmitter(1, 2, 3, 1, 0, 0, 2, true);
+  expect(frame.emitterVisibleDisk[0]).toBe(1);
   frame.addEmitter(0, 0, 0, 0, 0, 0, 0);
 
   frame.clear();
@@ -38,6 +39,7 @@ test("clears counters without replacing or growing any backing arrays", () => {
   expect(frame.spriteX[0]).toBe(7);
   expect(frame.spriteFlags[0]).toBe(0);
   expect(frame.emitterX[0]).toBe(11);
+  expect(frame.emitterVisibleDisk[0]).toBe(0);
 
   for (const [name, array] of arrays) {
     expect(Reflect.get(frame, name)).toBe(array);

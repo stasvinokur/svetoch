@@ -384,7 +384,8 @@ export class RcPipeline {
       const power = frame.emitterPower[i];
       this.lightData[offset++] = x;
       this.lightData[offset++] = y;
-      this.lightData[offset++] = radius;
+      // The GPU instance uses the radius sign to mark a visible disk.
+      this.lightData[offset++] = frame.emitterVisibleDisk[i] ? -radius : radius;
       this.lightData[offset++] = frame.emitterR[i] * power;
       this.lightData[offset++] = frame.emitterG[i] * power;
       this.lightData[offset++] = frame.emitterB[i] * power;

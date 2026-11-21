@@ -14,11 +14,23 @@ void main() {
   ivec2 texel = ivec2(gl_FragCoord.xy);
   vec4 geometry = texelFetch(uGeometry, texel, 0);
   vec3 albedo = texelFetch(uAlbedo, texel, 0).rgb;
-  vec3 emissive = decodeRay(texelFetch(uEmission, texel, 0)).rgb;
+  vec4 emission = decodeRay(texelFetch(uEmission, texel, 0));
+  vec3 emissive = emission.rgb;
   vec2 sampleAt = gl_FragCoord.xy;
   float rim = 1.0;
 #ifdef CAVE_MATERIALS
   if (geometry.b > 0.49) {
+    if (emission.a < 0.5) {
+      // A visible disk adds colored emission over the nearby backdrop.
+      vec2 sceneSize = vec2(textureSize(uAlbedo, 0));
+      vec2 backdropAt = min(floor(geometry.rg * sceneSize) + 0.5, sceneSize - 0.5);
+      vec3 backdrop = texelFetch(uAlbedo, ivec2(backdropAt), 0).rgb
+                    * sampleBlock(uIrradiance, ivec2(0), textureSize(uIrradiance, 0),
+                                  (backdropAt - uProbePhase) / uSpacing).rgb;
+      float glow = mix(0.3, 0.06, smoothstep(0.5, 1.0, geometry.b));
+      oColor = vec4(encodeRadiance(backdrop + emissive * glow), 1.0);
+      return;
+    }
     // The visible source is drawn in P10. Keep diffuse light on the back wall under the GI disk.
     emissive = vec3(0.0);
     rim = mix(0.72, 0.51, smoothstep(0.5, 1.0, geometry.b));

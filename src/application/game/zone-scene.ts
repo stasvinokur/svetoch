@@ -1,8 +1,11 @@
-import { linearToSrgb } from "@domain/engine/lighting/color";
+import { linearToSrgb, type LinearColor } from "@domain/engine/lighting/color";
+import type { ScriptCommand } from "@domain/engine/scripting/script-command";
+import { ScriptLights } from "@domain/engine/scripting/script-lights";
+import { clampScriptPosition, MAX_SCRIPT_LIGHTS } from "@domain/engine/scripting/script-limits";
 import { FIXED_STEP_SECONDS } from "@domain/engine/sim/fixed-step";
 import { Camera, LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
 import { Fireflies, FIREFLY_COLOR, FIREFLY_RADIUS } from "@domain/game/fireflies";
-import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, FLARE_SPRITE_RGB, Flares, selectFlareColor } from "@domain/game/flares";
+import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, Flares, selectFlareColor } from "@domain/game/flares";
 import { Player, type PlayerContent } from "@domain/game/player";
 import type { HintKind } from "@domain/game/zone";
 import { overlaps, ZoneProgress } from "@domain/game/zone-progress";
@@ -32,12 +35,14 @@ export class ZoneScene {
   readonly spriteCapacity: number;
   readonly camera: Camera;
   readonly bounceEnabled = true;
+  beginScriptStep?: () => void;
   selectedColor = 0;
   hint: HintKind | null = null;
   time = 0;
   tourProgress = 0;
   private readonly lightTints: Uint32Array;
   private readonly inputState = new InputState();
+  private readonly scriptLights: ScriptLights;
   private completedHints = 0;
   private renderedX = 0;
   private renderedY = 0;
@@ -54,8 +59,9 @@ export class ZoneScene {
     this.progress = new ZoneProgress(definition);
     this.flares = new Flares(terrain);
     this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
-    this.emitterCapacity = definition.lights.length + this.fireflies.count + FLARE_LIMIT;
-    this.spriteCapacity = this.emitterCapacity + 1;
+    this.scriptLights = new ScriptLights(tourSeconds ? 0 : MAX_SCRIPT_LIGHTS);
+    this.spriteCapacity = definition.lights.length + this.fireflies.count + FLARE_LIMIT + 1;
+    this.emitterCapacity = this.spriteCapacity - 1 + this.scriptLights.x.length;
     this.lightTints = Uint32Array.from(definition.lights, ({ color }) =>
       (Math.round(linearToSrgb(color.r) * 255) << 24)
       | (Math.round(linearToSrgb(color.g) * 255) << 16)
@@ -66,7 +72,7 @@ export class ZoneScene {
 
   get world() { return this.zone.world; }
 
-  private throwFlare(aimed: boolean): void {
+  private throwFlare(aimed: boolean, color: number | LinearColor = this.selectedColor): void {
     const { x, y, facing } = this.player;
     const originY = y - 8;
     let dx = facing;
@@ -76,14 +82,34 @@ export class ZoneScene {
       dy = this.renderedY + this.inputState.aimY * VIEW_HEIGHT - originY;
       if (Math.abs(dx) > 0.1) this.player.facing = Math.sign(dx);
     }
-    this.flares.throwFrom(x, originY, dx, dy, this.selectedColor);
+    this.flares.throwFrom(x, originY, dx, dy, color);
     this.lightRevision++;
   }
 
+  readonly applyScriptCommand = (command: ScriptCommand): void => {
+    if (command.type === "flare") {
+      this.throwFlare(false, command.color);
+      return;
+    }
+    if (command.type === "clear") {
+      this.scriptLights.clear();
+      this.flares.clearScripted();
+    } else {
+      const { cursorX, cursorY } = this.inputState;
+      const x = command.x ?? (cursorX < 0 ? this.player.x : this.renderedX + cursorX * VIEW_WIDTH);
+      const y = command.y ?? (cursorY < 0 ? this.player.y - this.player.height - 8 : this.renderedY + cursorY * VIEW_HEIGHT);
+      this.scriptLights.add(clampScriptPosition(x, this.world.width), clampScriptPosition(y, this.world.height),
+        command.radius, command.color, command.power);
+    }
+    this.lightRevision++;
+  };
+
   readonly simulate = (dt: number): void => {
-    if (this.tourSeconds || this.progress.finished) return;
+    if (this.tourSeconds) return;
     const input = this.inputState;
     this.input?.read(input);
+    this.beginScriptStep?.();
+    if (this.progress.finished) return;
     this.time += dt;
     const direction = Number(input.isDown(InputAction.moveRight)) - Number(input.isDown(InputAction.moveLeft));
     this.player.step(dt, direction, input.isDown(InputAction.jump), input.wasPressed(InputAction.jump));
@@ -204,11 +230,18 @@ export class ZoneScene {
     for (let i = 0; i < FLARE_LIMIT; i++) {
       const x = flares.x[i], y = flares.y[i], power = flares.power[i];
       if (power <= 0 || !inLighting(frame, x, y, FLARE_LIGHT_RADIUS)) continue;
-      const color = flares.color[i];
-      const { r, g, b } = FLARE_COLORS[color];
+      const { r, g, b } = flares.lightColor[i];
       frame.addEmitter(x, y, FLARE_LIGHT_RADIUS, r, g, b, power * FLARE_INTENSITY);
       frame.addSprite(Math.floor(x) - 1, Math.floor(y) - 1, 3, 3,
-        (FLARE_SPRITE_RGB[color] << 8) | Math.ceil(power * 255), RcSprite.flare);
+        (flares.spriteRgb[i] << 8) | Math.ceil(power * 255), RcSprite.flare);
+    }
+
+    const scripted = this.scriptLights;
+    for (let i = 0; i < scripted.count; i++) {
+      const x = scripted.x[i], y = scripted.y[i], radius = scripted.radius[i], power = scripted.power[i];
+      if (power > 0 && inLighting(frame, x, y, radius)) {
+        frame.addEmitter(x, y, radius, scripted.r[i], scripted.g[i], scripted.b[i], power, true);
+      }
     }
 
     const player = this.player;

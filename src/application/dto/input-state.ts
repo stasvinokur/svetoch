@@ -21,6 +21,8 @@ export class InputState {
   pressed = 0;
   pointerX = 0;
   pointerY = 0;
+  cursorX = -1;
+  cursorY = -1;
   aimX = 0;
   aimY = 0;
   pointerPressed = false;

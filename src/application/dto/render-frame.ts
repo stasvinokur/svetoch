@@ -27,6 +27,7 @@ export class RenderFrame implements CameraView {
   readonly emitterG: Float32Array;
   readonly emitterB: Float32Array;
   readonly emitterPower: Float32Array;
+  readonly emitterVisibleDisk: Uint8Array;
   emitterCount = 0;
   droppedEmitters = 0;
 
@@ -45,6 +46,7 @@ export class RenderFrame implements CameraView {
     this.emitterG = new Float32Array(emitterCapacity);
     this.emitterB = new Float32Array(emitterCapacity);
     this.emitterPower = new Float32Array(emitterCapacity);
+    this.emitterVisibleDisk = new Uint8Array(emitterCapacity);
   }
 
   clear(): void {
@@ -86,7 +88,8 @@ export class RenderFrame implements CameraView {
     this.spriteFlags[index] = flags;
   }
 
-  addEmitter(x: number, y: number, radius: number, r: number, g: number, b: number, power: number): void {
+  addEmitter(x: number, y: number, radius: number, r: number, g: number, b: number, power: number,
+             visibleDisk = false): void {
     if (this.emitterCount === this.emitterX.length) {
       this.droppedEmitters++;
       return;
@@ -100,5 +103,6 @@ export class RenderFrame implements CameraView {
     this.emitterG[index] = g;
     this.emitterB[index] = b;
     this.emitterPower[index] = power;
+    this.emitterVisibleDisk[index] = Number(visibleDisk);
   }
 }
