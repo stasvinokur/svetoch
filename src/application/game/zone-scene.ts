@@ -80,13 +80,14 @@ export class ZoneScene {
     seed: number, private readonly tourSeconds = 0, creditsDuration = 38,
   ) {
     const { definition, terrain, liquid, world } = zone;
+    world.captureInitialPixels();
     this.player = new Player(player, definition.spawn, terrain, liquid);
-    this.progress = new ZoneProgress(definition);
     this.hints = new HintPolicy(definition.hints, definition.crystals.length > 0);
     this.flares = new Flares(terrain);
     this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
     this.crystals = new Crystals(definition.crystals);
     this.forge = ForgeScene.create(zone);
+    this.progress = new ZoneProgress(definition, this.forge?.touchesLava);
     if (zone.openAir !== undefined) {
       this.dawn = new DawnProgress(world, zone.openAir);
       if (!tourSeconds) this.credits = new CreditsProgress(creditsDuration);
@@ -113,6 +114,7 @@ export class ZoneScene {
   get world() { return this.zone.world; }
 
   restart(): void {
+    this.world.restoreInitialPixels();
     this.player.reset(this.zone.definition.spawn);
     this.player.facing = 1;
     this.progress.reset();
@@ -122,13 +124,14 @@ export class ZoneScene {
     this.scriptLights.clear();
     this.fireflies.reset();
     this.crystals.reset();
-    this.forge?.sparks.clear();
     this.incident.fill(0);
     this.hints.reset();
     this.audio?.reset();
     this.time = this.selectedColor = 0;
+    this.tourStep = this.tourProgress = 0;
+    this.nextTourThrow = this.crystalTourThrow > 0 ? this.crystalTourThrow : FIRST_THROW;
     this.snapCamera();
-    this.forge?.stepTerrain(0, this.camera.x);
+    this.forge?.reset(this.camera.x);
     this.renderedX = this.camera.x;
     this.renderedY = this.camera.y;
     this.lightRevision++;

@@ -211,6 +211,7 @@ export class LoadZone {
     for (let i = 0; i < materials.length; i++) materials[i] ??= materials[stone];
     const world = new PixelWorld(width, height);
     world.pixels.set(assets.pixels);
+    world.captureInitialPixels();
     return { definition, world, terrain: new Terrain(world, materials), materials, stone, liquid, lava, iron, openAir };
   }
 }

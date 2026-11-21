@@ -170,3 +170,46 @@ test("touching a checkpoint updates the immediate respawn, and E completes only 
   progress.update(player, true);
   expect(progress.finished).toBe(true);
 });
+
+test("a blocked checkpoint uses the nearest position above it that fits the whole hitbox", () => {
+  const { world, terrain, water } = terrainFixture();
+  world.fillRect(0, 80, world.width, 40, 1);
+  const zone = zoneFixture();
+  const checkpoint = zone.checkpoints[0];
+  const player = new Player(config, checkpoint, terrain, water);
+  const progress = new ZoneProgress(zone);
+  progress.update(player, false);
+  world.fillRect(checkpoint.x + 2, 77, 1, 3, 1);
+
+  expect(progress.update(player, false)).toBe(true);
+  expect(player.x).toBe(checkpoint.x);
+  expect(player.y).toBe(77);
+  for (let i = 0; i < 60; i++) {
+    advance(player, 1);
+    progress.update(player, false);
+  }
+  expect(progress.respawns).toBe(1);
+  expect(player.grounded).toBe(true);
+});
+
+test.each([false, true])("a sealed checkpoint column falls back through the previous checkpoint to spawn (previous blocked: %s)",
+  (previousBlocked) => {
+    const { world, terrain, water } = terrainFixture();
+    world.fillRect(0, 80, world.width, 40, 1);
+    const previous = { x: 80, y: 80 };
+    const checkpoint = { x: 130, y: 80 };
+    const zone = { ...zoneFixture(), checkpoints: [previous, checkpoint] };
+    const player = new Player(config, previous, terrain, water);
+    const progress = new ZoneProgress(zone);
+    progress.update(player, false);
+    player.reset(checkpoint);
+    progress.update(player, false);
+    world.fillRect(checkpoint.x, 0, 1, checkpoint.y, 1);
+    if (previousBlocked) world.fillRect(previous.x, 0, 1, previous.y, 1);
+
+    expect(progress.update(player, false)).toBe(true);
+    const expected = previousBlocked ? zone.spawn : previous;
+    expect(player.x).toBe(expected.x);
+    expect(player.y).toBe(expected.y);
+    expect(player.blocked(player.x, player.y)).toBe(false);
+  });

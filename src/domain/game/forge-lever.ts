@@ -9,7 +9,7 @@ const PIVOT_Y = 17;
 const STEM_LENGTH_SQUARED = MOTION * MOTION + PIVOT_Y * PIVOT_Y;
 
 export class ForgeLever {
-  private readonly pixels = new ForgeRaster((2 * (MOTION + KNOB_RADIUS)) * (PIVOT_Y + 7));
+  private readonly pixels: ForgeRaster;
   private activeUntil = -Infinity;
   private active = false;
 
@@ -17,6 +17,7 @@ export class ForgeLever {
     readonly origin: ZonePoint, private readonly world: PixelWorld, private readonly materials: readonly ZoneMaterial[],
     private readonly iron: number, private readonly lava: number, private readonly hot: number,
   ) {
+    this.pixels = new ForgeRaster(world, (2 * (MOTION + KNOB_RADIUS)) * (PIVOT_Y + 7));
     this.paint();
   }
 
@@ -31,7 +32,9 @@ export class ForgeLever {
 
   reset(): void {
     this.activeUntil = -Infinity;
-    this.setActive(false);
+    this.active = false;
+    this.pixels.restore();
+    this.paint();
   }
 
   hasHotPixel(offset: number): boolean {
@@ -41,7 +44,7 @@ export class ForgeLever {
   private setActive(active: boolean): void {
     if (active === this.active) return;
     this.active = active;
-    this.pixels.restore(this.world);
+    this.pixels.restore();
     this.paint();
   }
 
@@ -66,7 +69,7 @@ export class ForgeLever {
         if (!knob && !lamp && ex * ex + ey * ey > 2.5 * 2.5) continue;
         const id = world.pixels[y * world.width + x];
         if (id === this.iron || id === this.lava || id === this.hot || this.materials[id].solid) continue;
-        this.pixels.paint(world, x, y, lamp ? this.hot : this.iron);
+        this.pixels.paint(x, y, lamp ? this.hot : this.iron);
       }
     }
   }

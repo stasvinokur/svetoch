@@ -113,6 +113,7 @@ test("touching crust alone respawns the player without a solid collision", async
   expect(touchesLava(scene.player, zone.terrain, zone.lava!)).toBe(false);
   scene.simulate(dt);
   expect(scene.progress.respawns).toBe(1);
+  expect(scene.player.y).toBeLessThan(y - 5);
 });
 
 test("E switches the iron lever and lights its indicator for 1.5 seconds", async () => {
@@ -132,6 +133,69 @@ test("E switches the iron lever and lights its indicator for 1.5 seconds", async
   scene.simulate(dt);
   scene.simulate(dt);
   expect(state()).toEqual([zone.iron, 0, 0, zone.iron]);
+});
+
+test("filling with the current iron material survives the hammer swing and the lever throw", async () => {
+  const input = new GhostInput();
+  const zone = await loadBaked();
+  const scene = new ZoneScene(zone, config, input, 0);
+  const { x: hammerX, y, length } = forgeManifest.pendulums[0];
+  const hammerY = y + length;
+  const { x: leverX, y: leverY } = forgeManifest.levers[0];
+  const { world, iron } = zone;
+  const pixel = (x: number, y: number) => world.pixels[y * world.width + x];
+  const fillIron = (x: number, y: number) =>
+    scene.applyScriptCommand({ type: "fill", x, y, width: 1, height: 1, material: iron! });
+
+  scene.player.reset(zone.definition.checkpoints[3]);
+  scene.simulate(dt);
+  scene.simulate(dt);
+  expect(pixel(hammerX, hammerY)).toBe(iron);
+  expect(pixel(hammerX + 1, hammerY)).toBe(iron);
+  fillIron(hammerX, hammerY);
+  for (let i = 0; i < 72; i++) scene.simulate(dt);
+  expect(pixel(hammerX, hammerY)).toBe(iron);
+  expect(pixel(hammerX + 1, hammerY)).toBe(0);
+
+  scene.player.reset({ x: leverX - 3, y: leverY + 26 });
+  expect(pixel(leverX - 10, leverY)).toBe(iron);
+  expect(pixel(leverX - 9, leverY)).toBe(iron);
+  fillIron(leverX - 10, leverY);
+  input.pressed = InputAction.interact;
+  scene.simulate(dt);
+  expect(pixel(leverX + 10, leverY)).toBe(iron);
+  expect(pixel(leverX - 10, leverY)).toBe(iron);
+  expect(pixel(leverX - 9, leverY)).toBe(0);
+});
+
+test("restart restores the initial forge pose and restarts its animation from time zero", async () => {
+  const input = new GhostInput();
+  const zone = await loadBaked();
+  const scene = new ZoneScene(zone, config, input, 0);
+  const { world } = scene;
+  const initial = world.pixels.slice();
+  const shore = zone.definition.checkpoints[3];
+  const { x, y } = forgeManifest.levers[0];
+  const lamp = (y + 15) * world.width + x + 8;
+  scene.player.reset(shore);
+  for (let i = 0; i < 72; i++) scene.simulate(dt);
+  scene.player.reset({ x: x - 3, y: y + 26 });
+  input.pressed = InputAction.interact;
+  scene.simulate(dt);
+  expect(world.pixels[lamp]).toBe(LAVA_CRUST_ID);
+  const pool = zone.definition.pools[1];
+  scene.applyScriptCommand({ type: "dig", x: pool.x + 8, y: pool.y + 12, radius: 8 });
+
+  scene.restart();
+
+  expect(world.pixels.every((id, i) => id === initial[i])).toBe(true);
+  expect(world.dirty).toEqual({ left: 0, top: 0, right: world.width, bottom: world.height });
+  const fresh = new ZoneScene(await loadBaked(), config, null, 0);
+  for (const candidate of [scene, fresh]) {
+    candidate.player.reset(shore);
+    for (let i = 0; i < 36; i++) candidate.simulate(dt);
+  }
+  expect(world.pixels.every((id, i) => id === fresh.world.pixels[i])).toBe(true);
 });
 
 test("the eight-second tour follows the route, throws flares, and puts 48 sparks in the GI frame", async () => {

@@ -25,11 +25,11 @@ class PendulumRaster {
   readonly extent: number;
   angle = Infinity;
 
-  constructor(readonly entity: Pendulum) {
+  constructor(readonly entity: Pendulum, world: PixelWorld) {
     // Expand both rectangles by one pixel on each side to bound their rasterized areas.
     const capacity = Math.ceil((2 * CHAIN_RADIUS + 2) * (entity.length + CHAIN_RADIUS + 2)
       + (2 * HEAD_WIDTH + 2) * (2 * END_HEIGHT + 2));
-    this.pixels = new ForgeRaster(capacity);
+    this.pixels = new ForgeRaster(world, capacity);
     this.extent = Math.ceil(entity.length * Math.sin(entity.amplitude * Math.PI / 180)) + HEAD_RADIUS + 1;
   }
 
@@ -59,7 +59,7 @@ class PendulumRaster {
         const id = world.pixels[offset];
         if (id === iron || id === lava || id === hot || materials[id].solid) continue;
         const rim = hammer && (end || fromHead > HEAD_HEIGHT - 4);
-        this.pixels.paint(world, px, py, rim && hot >= 0 ? hot : iron);
+        this.pixels.paint(px, py, rim && hot >= 0 ? hot : iron);
       }
     }
   }
@@ -72,7 +72,16 @@ export class Pendulums {
     entities: readonly Pendulum[], private readonly world: PixelWorld, private readonly materials: readonly ZoneMaterial[],
     private readonly iron: number, private readonly lava: number, private readonly hot = -1,
   ) {
-    this.rasters = entities.map((entity) => new PendulumRaster(entity));
+    this.rasters = entities.map((entity) => new PendulumRaster(entity, world));
+  }
+
+  reset(): void {
+    // Restore in reverse draw order.
+    for (let i = this.rasters.length - 1; i >= 0; i--) {
+      const raster = this.rasters[i];
+      raster.pixels.restore();
+      raster.angle = Infinity;
+    }
   }
 
   step(time: number, left: number, right: number): void {
@@ -83,8 +92,7 @@ export class Pendulums {
       if (raster.angle !== this.visibleAngle(raster, time, left, right)) changed = true;
     }
     if (!changed) return;
-    // Restore in reverse draw order so overlapping hammers keep their original background.
-    for (let i = this.rasters.length - 1; i >= 0; i--) this.rasters[i].pixels.restore(this.world);
+    this.reset();
     for (let i = 0; i < this.rasters.length; i++) {
       const raster = this.rasters[i];
       const angle = this.visibleAngle(raster, time, left, right);

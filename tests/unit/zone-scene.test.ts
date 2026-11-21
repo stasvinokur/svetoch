@@ -149,6 +149,31 @@ test("restarting after a thrown flare restores the candle and the first hint", a
   expect(scene.hints.active).toBe("throw");
 });
 
+test("restart restores the baked world in place after Python builds over the spawn", async () => {
+  const { pixels } = await baked;
+  const zone = await loadBaked();
+  const scene = new ZoneScene(zone, config, null, 0);
+  const { world } = scene;
+  const { x, y } = zone.definition.spawn;
+  scene.applyScriptCommand({ type: "fill", x: x - 16, y: y - 24, width: 32, height: 32, material: zone.stone });
+  expect(scene.player.blocked(x, y)).toBe(true);
+  for (let i = 0; i < 60; i++) scene.simulate(dt);
+  expect(scene.progress.respawns).toBe(1);
+  expect(scene.player.blocked(scene.player.x, scene.player.y)).toBe(false);
+  scene.applyScriptCommand({ type: "dig", x, y: y + 16, radius: 5 });
+  world.clearDirty();
+
+  scene.restart();
+
+  expect(scene.world).toBe(world);
+  expect(world.pixels.every((id, i) => id === pixels[i])).toBe(true);
+  expect(world.dirty).toEqual({ left: 0, top: 0, right: world.width, bottom: world.height });
+  expect(scene.player.blocked(x, y)).toBe(false);
+  for (let i = 0; i < 60; i++) scene.simulate(dt);
+  expect(scene.progress.respawns).toBe(0);
+  expect(scene.player.y).toBe(y);
+});
+
 test("the start has one candle and the swarms have small sprites with separate GI disks", async () => {
   const zone = await loadBaked();
   const scene = new ZoneScene(zone, config, null, 1, 8);

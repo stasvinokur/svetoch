@@ -24,6 +24,28 @@ test("a flare bounces, settles and fades before expiring", () => {
   expect(flares.count).toBe(0);
 });
 
+test("removing a settled flare's support restarts its fall and filling its body extinguishes it", () => {
+  const { terrain, world } = terrainFixture();
+  world.fillRect(0, 83, world.width, 37, 1);
+  const flares = new Flares(terrain);
+  flares.throwFrom(50, 68, 0, 1, 0);
+  flares.throwFrom(150, 68, 0, 1, 0);
+  for (let i = 0; i < 120; i++) flares.step(dt);
+  const restingY = flares.y[0];
+  expect(restingY).toBeCloseTo(80, 0);
+  expect([...flares.vy.slice(0, 2)]).toEqual([0, 0]);
+
+  world.erase(flares.x[0], 83, 8);
+  world.fillRect(flares.x[1], Math.floor(flares.y[1]), 1, 1, 1);
+  flares.step(dt);
+
+  expect(flares.vy[0]).toBeGreaterThan(0);
+  expect(flares.y[0]).toBeGreaterThan(restingY);
+  expect(flares.power[0]).toBeGreaterThan(0);
+  expect(flares.power[1]).toBe(0);
+  expect(flares.count).toBe(1);
+});
+
 test("a ninth flare waits for the oldest to fade and the count stays at eight", () => {
   const { terrain } = terrainFixture();
   const flares = new Flares(terrain);

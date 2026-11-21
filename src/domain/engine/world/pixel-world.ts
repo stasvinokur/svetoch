@@ -8,6 +8,9 @@ export interface DirtyRect {
 export class PixelWorld {
   readonly pixels: Uint8Array;
   private readonly changed = { left: 0, top: 0, right: 0, bottom: 0 };
+  private initialPixels?: Uint8Array;
+  private temporaryOwners?: Uint8Array;
+  private temporaryLayers = 0;
 
   constructor(readonly width: number, readonly height: number) {
     this.pixels = new Uint8Array(width * height);
@@ -24,6 +27,34 @@ export class PixelWorld {
     this.changed.top = this.height;
     this.changed.right = 0;
     this.changed.bottom = 0;
+  }
+
+  captureInitialPixels(): void {
+    this.initialPixels ??= this.pixels.slice();
+  }
+
+  restoreInitialPixels(): void {
+    if (!this.initialPixels) throw new Error("Initial world pixels have not been captured");
+    this.pixels.set(this.initialPixels);
+    this.temporaryOwners?.fill(0);
+    this.changed.left = this.changed.top = 0;
+    this.changed.right = this.width;
+    this.changed.bottom = this.height;
+  }
+
+  createTemporaryLayer(): number {
+    if (this.temporaryLayers === 255) throw new RangeError("Too many temporary pixel layers");
+    this.temporaryOwners ??= new Uint8Array(this.pixels.length);
+    return ++this.temporaryLayers;
+  }
+
+  paintTemporary(x: number, y: number, material: number, layer: number): void {
+    this.write(x, y, material);
+    this.temporaryOwners![y * this.width + x] = layer;
+  }
+
+  ownsTemporary(offset: number, layer: number): boolean {
+    return this.temporaryOwners?.[offset] === layer;
   }
 
   paint(x: number, y: number, radius: number, material: number): void {
@@ -71,6 +102,8 @@ export class PixelWorld {
 
   private write(x: number, y: number, material: number): void {
     const index = y * this.width + x;
+    // A permanent write replaces the temporary pixel even when the material ID matches.
+    if (this.temporaryOwners) this.temporaryOwners[index] = 0;
     if (this.pixels[index] === material) return;
     this.pixels[index] = material;
     this.changed.left = Math.min(this.changed.left, x);

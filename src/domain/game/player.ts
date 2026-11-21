@@ -51,8 +51,12 @@ export class Player {
   }
 
   reset(point: ZonePoint): void {
-    this.x = this.previousX = point.x;
-    this.y = this.previousY = point.y;
+    this.resetAt(point.x, point.y);
+  }
+
+  resetAt(x: number, y: number): void {
+    this.x = this.previousX = x;
+    this.y = this.previousY = y;
     this.velocityY = this.coyote = this.jumpBuffer = 0;
     this.grounded = this.blocked(this.x, this.y + GROUND_PROBE);
     this.inLiquid = this.sampleLiquid();

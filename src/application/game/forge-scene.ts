@@ -44,10 +44,7 @@ export class ForgeScene {
   }
 
   stepTerrain(time: number, cameraX: number): void {
-    for (let i = 0; i < this.levers.length; i++) {
-      if (time < this.time) this.levers[i].reset();
-      else this.levers[i].step(time);
-    }
+    for (let i = 0; i < this.levers.length; i++) this.levers[i].step(time);
     this.time = time;
     // Include the probe grid outside the view and its full snap interval.
     const left = Math.floor(cameraX) - LIGHTING_MARGIN - LIGHTING_SNAP;
@@ -56,11 +53,20 @@ export class ForgeScene {
     this.pendulums.step(time, left, right);
   }
 
-  touchesLava(player: Player): boolean {
+  /** Rebuild the initial pose after the baked map has been restored. */
+  reset(cameraX: number): void {
+    this.sparks.clear();
+    this.pendulums.reset();
+    for (const surface of this.surfaces) surface.reset(this.zone.world);
+    for (const lever of this.levers) lever.reset();
+    this.stepTerrain(0, cameraX);
+  }
+
+  readonly touchesLava = (player: Player, x = player.x, feet = player.y): boolean => {
     const { lava, world } = this.zone;
     return (lava !== undefined || this.crust >= 0)
-      && touchesForgeLava(player, world, lava ?? -1, this.crust, this.isHotMetal);
-  }
+      && touchesForgeLava(player, world, lava ?? -1, this.crust, this.isHotMetal, x, feet);
+  };
 
   private readonly isHotMetal = (offset: number): boolean => {
     if (this.pendulums.hasHotPixel(offset)) return true;

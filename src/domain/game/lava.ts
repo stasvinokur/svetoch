@@ -38,14 +38,15 @@ export function lavaHasCrust(x: number, depth: number, time: number): boolean {
 
 export function touchesForgeLava(
   player: Player, world: PixelWorld, lava: number, crust: number, isHotMetal: (offset: number) => boolean,
+  x = player.x, feet = player.y,
 ): boolean {
-  const left = Math.max(0, Math.floor(player.x - player.halfWidth));
-  const right = Math.min(world.width, Math.ceil(player.x + player.halfWidth));
-  const top = Math.max(0, Math.floor(player.y - player.height));
-  const bottom = Math.min(world.height, Math.ceil(player.y + 0.05));
-  for (let y = top; y < bottom; y++) {
-    for (let x = left; x < right; x++) {
-      const offset = y * world.width + x;
+  const left = Math.max(0, Math.floor(x - player.halfWidth));
+  const right = Math.min(world.width, Math.ceil(x + player.halfWidth));
+  const top = Math.max(0, Math.floor(feet - player.height));
+  const bottom = Math.min(world.height, Math.ceil(feet + 0.05));
+  for (let py = top; py < bottom; py++) {
+    for (let px = left; px < right; px++) {
+      const offset = py * world.width + px;
       const id = world.pixels[offset];
       if (id === lava || id === crust && !isHotMetal(offset)) return true;
     }
@@ -77,6 +78,12 @@ export class LavaSurface {
         }
       }
     }
+  }
+
+  reset(world: PixelWorld): void {
+    this.offsets.fill(0);
+    this.drifts.fill(NaN);
+    this.seedDepth(world);
   }
 
   step(world: PixelWorld, time: number, from: number, to: number): void {

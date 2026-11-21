@@ -148,10 +148,13 @@ export class Flares {
         this.eviction[i] = Math.max(0, this.eviction[i] - dt);
         this.power[i] = Math.min(this.power[i], this.evictionPower[i] * this.eviction[i] / FLARE_EVICTION_SECONDS);
       }
-      if (!this.power[i] || this.y[i] - BODY_RADIUS >= this.terrain.world.height) {
+      const x = this.x[i], y = this.y[i];
+      if (!this.power[i] || y - BODY_RADIUS >= this.terrain.world.height
+          || (this.settled[i] && this.blocked(x, y))) {
         this.serial[i] = this.power[i] = this.eviction[i] = 0;
         this.count--;
-      } else if (!this.settled[i]) {
+      } else if (!this.settled[i] || !this.blocked(x, y + 1)) {
+        this.settled[i] = 0;
         this.move(i, dt);
       }
     }
