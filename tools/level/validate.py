@@ -4,7 +4,7 @@ from collections import deque
 from math import ceil, floor, sqrt
 import re
 
-from .format import Entities, LevelError, Material, PlayerPhysics, Point, Pool, Raster, Rect
+from .format import Crystal, Entities, LevelError, Material, PlayerPhysics, Point, Pool, Raster, Rect
 
 
 EPSILON = 1e-8
@@ -109,6 +109,8 @@ def validate_entities(layout: Raster, materials: dict[int, Material],
         elif name in markers:
             if not grid.fits(point, half_width, player.height):
                 raise LevelError(f"{name} player hitbox outside the zone or in solid material at {_location(point)}")
+        elif isinstance(point, Crystal) and materials[layout.at(floor(point.x), floor(point.y))].occluder:
+            raise LevelError(f"{name} inside occluding material at {_location(point)}")
         elif grid.rows[floor(point.y)][floor(point.x)]:
             raise LevelError(f"{name} inside solid material at {_location(point)}")
 

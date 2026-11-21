@@ -13,6 +13,17 @@ import { RcPipeline } from "./rc/rc-pipeline";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
 
+export interface RadianceScene {
+  readonly world: PixelWorld;
+  readonly materials: readonly Material[];
+  readonly emitterCapacity: number;
+  readonly outsideMaterial?: number;
+  readonly spriteCapacity?: number;
+  readonly liquidMaterial?: number;
+  readonly readPlayerLight?: boolean;
+  readonly probeCapacity?: number;
+}
+
 export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   readonly views = DEBUG_VIEWS;
   private readonly timer: RegisteredResource<GpuPassTimer>;
@@ -24,21 +35,16 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   constructor(
     private readonly context: GlContext,
     private readonly canvas: HTMLCanvasElement,
-    private readonly world: PixelWorld,
-    private readonly materials: readonly Material[],
-    private readonly emitterCapacity: number,
+    private scene: RadianceScene,
     private preset: LightingPreset,
     private forceByte: boolean,
     metrics: FrameMetrics,
-    private readonly outsideMaterial = 0,
-    private readonly spriteCapacity = 0,
-    private readonly liquidMaterial?: number,
-    private readonly readPlayerLight = false,
   ) {
     this.cascadeConfig = CascadeConfig.forPreset(preset);
     this.timer = context.resources.register({
       create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics,
-        BASE_PASS_NAMES.length + Number(spriteCapacity > 0) + Number(readPlayerLight)),
+        BASE_PASS_NAMES.length + Number(!!this.scene.spriteCapacity)
+          + Number(!!(this.scene.readPlayerLight || this.scene.probeCapacity))),
       destroy: (timer) => timer.destroy(),
     });
     this.pipeline = this.registerPipeline();
@@ -60,7 +66,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
 
   readPassTimings() {
     return describePasses(this.timerReliability === "reliable" ? this.gpuPasses : null,
-      this.syncPasses, this.spriteCapacity > 0);
+      this.syncPasses, !!this.scene.spriteCapacity);
   }
 
   resetSyncTimings(): void { this.syncPasses = null; }
@@ -69,6 +75,27 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
 
   readLight(x: number, y: number) {
     return this.pipeline.current?.probe?.readLight(x, y) ?? null;
+  }
+
+  readPoints(destination: Float32Array, sceneTime: number): void {
+    const probe = this.pipeline.current?.probe;
+    if (probe) probe.readPoints(destination, sceneTime);
+    else destination.fill(0);
+  }
+
+  replaceScene(scene: RadianceScene): void {
+    const previous = this.scene;
+    this.pipeline.release();
+    this.scene = scene;
+    try {
+      this.pipeline = this.registerPipeline();
+    } catch (error) {
+      this.scene = previous;
+      this.pipeline = this.registerPipeline();
+      throw error;
+    }
+    this.resetGpuSamples();
+    this.resetSyncTimings();
   }
 
   get gpuPasses(): Float64Array | null {
@@ -180,9 +207,11 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
   private createPipeline(byte: boolean): RcPipeline {
     const resources = new ResourceRegistry();
     try {
-      const pipeline = new RcPipeline(this.context.gl, resources, this.world, this.materials,
-        this.emitterCapacity, this.preset, this.cascadeConfig, byte, this.timer.current, this.outsideMaterial,
-        this.spriteCapacity, this.liquidMaterial, this.readPlayerLight);
+      const { world, materials, emitterCapacity, outsideMaterial = 0, spriteCapacity = 0,
+        liquidMaterial, readPlayerLight, probeCapacity } = this.scene;
+      const pipeline = new RcPipeline(this.context.gl, resources, world, materials,
+        emitterCapacity, this.preset, this.cascadeConfig, byte, this.timer.current, outsideMaterial,
+        spriteCapacity, liquidMaterial, readPlayerLight, probeCapacity);
       if (this.debugView) pipeline.prepareDebugViews();
       return pipeline;
     } catch (error) {

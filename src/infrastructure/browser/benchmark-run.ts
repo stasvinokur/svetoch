@@ -19,6 +19,7 @@ export class BenchmarkRun {
   private readonly cpuTimes = new PercentileWindow(SAMPLE_CAPACITY);
   private readonly emitterCounts: PercentileWindow | null;
   private readonly warmupMs: number;
+  private maxChargedCrystals = 0;
   private maxEmitters = 0;
   private elapsed = 0;
   private previousElapsed = 0;
@@ -53,8 +54,9 @@ export class BenchmarkRun {
     return this.previousElapsed < this.warmupMs && this.elapsed >= this.warmupMs && !this.completed;
   }
 
-  recordFrame(cpuMs: number, emitters: number): void {
+  recordFrame(cpuMs: number, emitters: number, chargedCrystals = 0): void {
     if (!this.started) return;
+    this.maxChargedCrystals = Math.max(this.maxChargedCrystals, chargedCrystals);
     if (this.emitterCounts) {
       this.emitterCounts.push(emitters, this.elapsed);
       this.maxEmitters = Math.max(this.maxEmitters, emitters);
@@ -69,7 +71,11 @@ export class BenchmarkRun {
   }
 
   summarizeTour(zone: string, progress: number) {
-    return { zone, progress, emitters: { p50: this.emitterCounts?.percentile(0.5) ?? null, max: this.maxEmitters } };
+    return {
+      zone, progress,
+      emitters: { p50: this.emitterCounts?.percentile(0.5) ?? null, max: this.maxEmitters },
+      ...(zone === "zone2" ? { chargedCrystals: { max: this.maxChargedCrystals } } : {}),
+    };
   }
 
   summarize(refresh: RefreshInterval) {

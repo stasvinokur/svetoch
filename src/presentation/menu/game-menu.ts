@@ -1,3 +1,4 @@
+import type { PlayableZone } from "@app/game/zone-navigation";
 import type { DemoScreen } from "../demo-screen";
 import "./menu.css";
 
@@ -25,7 +26,10 @@ export class GameMenu {
   private readonly resume: HTMLButtonElement;
   private readonly toggle: HTMLButtonElement;
 
-  constructor(screen: DemoScreen, openOrClose: () => void, restart: () => void) {
+  constructor(
+    screen: DemoScreen, openOrClose: () => void, restart: () => void,
+    chooseZone: (zone: PlayableZone) => void,
+  ) {
     this.root.id = "game-menu";
     this.root.className = "game-menu";
     this.root.hidden = true;
@@ -43,8 +47,9 @@ export class GameMenu {
     actions.append(this.resume, button("Заново", restart));
 
     const zones = group("Выбор зоны");
-    zones.append(button("I. Пещера", restart));
-    for (const title of ["II. Кристальный грот", "III. Лавовая кузня", "IV. Рассвет"]) {
+    zones.append(button("I. Пещера", () => chooseZone("zone1")),
+      button("II. Кристальный грот", () => chooseZone("zone2")));
+    for (const title of ["III. Лавовая кузня", "IV. Рассвет"]) {
       const unavailable = document.createElement("button");
       unavailable.type = "button";
       unavailable.disabled = true;

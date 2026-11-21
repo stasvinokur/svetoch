@@ -101,7 +101,8 @@ def test_menu_pauses_resumes_and_restarts_the_game(demo_url, gi_page):
     expect(menu).to_be_visible()
     expect(resume).to_be_focused()
     expect(menu.get_by_role("button", name="I. Пещера", exact=True)).to_be_enabled()
-    for zone in ["II. Кристальный грот", "III. Лавовая кузня", "IV. Рассвет"]:
+    expect(menu.get_by_role("button", name="II. Кристальный грот", exact=True)).to_be_enabled()
+    for zone in ["III. Лавовая кузня", "IV. Рассвет"]:
         expect(menu.get_by_role("button", name=f"{zone} · скоро", exact=True)).to_be_disabled()
     expect(menu.get_by_role("combobox", name="Пресет", exact=False)).to_have_value("potato")
     mute = menu.get_by_role("checkbox", name="Выключить звук (M)")

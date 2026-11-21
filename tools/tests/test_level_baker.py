@@ -233,3 +233,39 @@ def test_rejects_invalid_entity_fields(value, message):
     data["spawn"] = value
     with pytest.raises(LevelError, match=message):
         parse_entities(data)
+
+
+@pytest.mark.parametrize(("crystal", "message"), [
+    ({"x": 4.5, "y": 10, "color": "#a04dff", "radius": 0.5}, r"crystals\[0\] outside the zone"),
+    ({"x": 4.5, "y": 7, "color": "#a04dff", "radius": 0.5}, r"crystals\[0\] inside occluding material"),
+    ({"x": 6.5, "y": 4.5, "color": "#a04dff", "radius": 0.5}, r"crystals\[0\] inside occluding material"),
+    ({"x": 4.5, "y": 5, "color": "#a04dff", "radius": 0}, r"crystals\[0\].radius"),
+    ({"x": 4.5, "y": 5, "color": "purple", "radius": 0.5}, r"crystals\[0\].color"),
+])
+def test_rejects_invalid_crystal_centers_colors_and_radii(materials, player, crystal, message):
+    layout = terrain(10, 10, lambda x, y: 1 if y >= 7 else 4 if (x, y) == (6, 4) else 0)
+    with pytest.raises(LevelError, match=message):
+        source = parse_entities(entities((1.5, 7), (8.5, 7), crystals=[crystal]))
+        validate_entities(layout, materials, source, player)
+
+
+def test_bakes_grotto_crystals_to_world_pixels(tmp_path):
+    source = tmp_path / "content" / "zones" / "zone2"
+    source.mkdir(parents=True)
+    for name in ("materials.json", "player.json"):
+        (source.parent.parent / name).write_bytes((CONTENT / name).read_bytes())
+    for name in ("layout.png", "entities.json"):
+        (source / name).write_bytes((CONTENT / "zones" / "zone2" / name).read_bytes())
+    out = tmp_path / "assets" / "zones" / "zone2"
+    bake_directory(source, out)
+    for path in out.iterdir():
+        assert path.read_bytes() == (ROOT / "assets" / "zones" / "zone2" / path.name).read_bytes()
+    manifest = json.loads((out / "zone.json").read_text(encoding="utf-8"))
+    expected = json.loads((source / "entities.json").read_text(encoding="utf-8"))
+    assert (manifest["width"], manifest["height"]) == (2400, 416)
+    assert manifest["crystals"] == [
+        {**crystal, **{key: crystal[key] * 8 for key in ("x", "y", "radius")}}
+        for crystal in expected["crystals"]
+    ]
+    assert any(hint["kind"] == "crystal" for hint in manifest["hints"])
+    assert sum(path.stat().st_size for path in out.iterdir()) <= PACK_LIMIT

@@ -13,6 +13,10 @@ export class RenderFrame implements CameraView {
   probeX = NaN;
   probeY = NaN;
 
+  readonly probePoints: Float32Array;
+  readonly probeIndices: Uint8Array;
+  probeCount = 0;
+
   readonly spriteX: Float32Array;
   readonly spriteY: Float32Array;
   readonly spriteWidth: Float32Array;
@@ -33,7 +37,9 @@ export class RenderFrame implements CameraView {
   emitterCount = 0;
   droppedEmitters = 0;
 
-  constructor(spriteCapacity: number, emitterCapacity: number) {
+  constructor(spriteCapacity: number, emitterCapacity: number, probeCapacity = 0) {
+    this.probePoints = new Float32Array(probeCapacity * 3);
+    this.probeIndices = new Uint8Array(probeCapacity);
     this.spriteX = new Float32Array(spriteCapacity);
     this.spriteY = new Float32Array(spriteCapacity);
     this.spriteWidth = new Float32Array(spriteCapacity);
@@ -62,6 +68,7 @@ export class RenderFrame implements CameraView {
     this.lightRevision = 0;
     this.sceneTime = 0;
     this.probeX = this.probeY = NaN;
+    this.probeCount = 0;
     this.spriteCount = 0;
     this.emitterCount = 0;
     this.droppedSprites = 0;
@@ -73,6 +80,15 @@ export class RenderFrame implements CameraView {
     this.cameraY = previousY + (y - previousY) * alpha;
     this.cameraPixelX = Math.floor(this.cameraX);
     this.cameraPixelY = Math.floor(this.cameraY);
+  }
+
+  addProbe(index: number, x: number, y: number, radius: number): void {
+    if (this.probeCount === this.probeIndices.length) return;
+    const slot = this.probeCount++;
+    this.probeIndices[slot] = index;
+    this.probePoints[slot * 3] = x;
+    this.probePoints[slot * 3 + 1] = y;
+    this.probePoints[slot * 3 + 2] = radius;
   }
 
   /** World-space top-left position and packed 0xRRGGBBAA color. */

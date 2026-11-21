@@ -1,10 +1,11 @@
 import { linearColor, type LinearColor } from "@domain/engine/lighting/color";
 import { PixelWorld } from "@domain/engine/world/pixel-world";
+import { MAX_CRYSTALS } from "@domain/game/crystals";
 import { Terrain } from "@domain/game/terrain";
 import type { HintKind, ZoneDefinition, ZoneMaterial, ZonePoint, ZoneRect } from "@domain/game/zone";
 import type { ZoneAssetLoader } from "../ports/zone-assets";
 
-const HINTS: readonly HintKind[] = ["throw", "color", "jump", "action"];
+const HINTS: readonly HintKind[] = ["throw", "color", "jump", "action", "crystal"];
 const MAX_WORLD_SIZE = 4096;
 const MAX_FIREFLIES = 1024;
 
@@ -108,6 +109,16 @@ function parseZone(value: unknown, materials: ReadonlySet<number>): ZoneDefiniti
       },
     };
   });
+  const crystals = (source.crystals === undefined ? [] : array(source.crystals, "crystals")).map((entry, i) => {
+    if (i >= MAX_CRYSTALS) invalid("crystals");
+    const field = `crystals[${i}]`;
+    const crystal = object(entry, field);
+    return {
+      ...point(crystal, field, width, height),
+      color: color(crystal.color, `${field}.color`),
+      radius: number(crystal.radius, `${field}.radius`, Number.MIN_VALUE, MAX_WORLD_SIZE),
+    };
+  });
   const pools = array(source.pools, "pools").map((entry, i) => {
     const field = `pools[${i}]`;
     const pool = object(entry, field);
@@ -136,7 +147,7 @@ function parseZone(value: unknown, materials: ReadonlySet<number>): ZoneDefiniti
     if (!kind) invalid(`${field}.kind`);
     return { ...rect(hint, field, width, height), kind };
   });
-  return { id, title, width, height, spawn, exit, checkpoints, lights, pools, fireflies, hints };
+  return { id, title, width, height, spawn, exit, checkpoints, lights, crystals, pools, fireflies, hints };
 }
 
 export class LoadZone {

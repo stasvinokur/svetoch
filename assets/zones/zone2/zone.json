@@ -1,0 +1,256 @@
+{
+  "checkpoints": [
+    {
+      "x": 228.0,
+      "y": 368
+    },
+    {
+      "x": 636.0,
+      "y": 376
+    },
+    {
+      "x": 1156.0,
+      "y": 360
+    },
+    {
+      "x": 1540.0,
+      "y": 352
+    },
+    {
+      "x": 2020.0,
+      "y": 320
+    }
+  ],
+  "crystals": [
+    {
+      "color": "#22e7ff",
+      "radius": 5.2,
+      "x": 204.0,
+      "y": 348.0
+    },
+    {
+      "color": "#45a0ff",
+      "radius": 6.0,
+      "x": 428.0,
+      "y": 148.0
+    },
+    {
+      "color": "#cf5dff",
+      "radius": 7.2,
+      "x": 532.0,
+      "y": 132.0
+    },
+    {
+      "color": "#74ffb2",
+      "radius": 6.8,
+      "x": 652.0,
+      "y": 348.0
+    },
+    {
+      "color": "#ffcf68",
+      "radius": 7.2,
+      "x": 732.0,
+      "y": 116.0
+    },
+    {
+      "color": "#ff568b",
+      "radius": 6.4,
+      "x": 884.0,
+      "y": 316.0
+    },
+    {
+      "color": "#09eaff",
+      "radius": 6.8,
+      "x": 1144,
+      "y": 342.0
+    },
+    {
+      "color": "#ff20cc",
+      "radius": 6.24,
+      "x": 1176,
+      "y": 328
+    },
+    {
+      "color": "#ffb01a",
+      "radius": 6.8,
+      "x": 1208,
+      "y": 342.0
+    },
+    {
+      "color": "#9181ff",
+      "radius": 5.6,
+      "x": 1380.0,
+      "y": 340.0
+    },
+    {
+      "color": "#2ee9ff",
+      "radius": 6.0,
+      "x": 1564.0,
+      "y": 340.0
+    },
+    {
+      "color": "#dd70ff",
+      "radius": 6.0,
+      "x": 1660.0,
+      "y": 332.0
+    },
+    {
+      "color": "#ffc54f",
+      "radius": 6.0,
+      "x": 1732.0,
+      "y": 324.0
+    },
+    {
+      "color": "#63f3dd",
+      "radius": 6.0,
+      "x": 1836.0,
+      "y": 316.0
+    },
+    {
+      "color": "#ffa460",
+      "radius": 6.0,
+      "x": 1956.0,
+      "y": 308.0
+    },
+    {
+      "color": "#7ea9ff",
+      "radius": 6.0,
+      "x": 2124.0,
+      "y": 292.0
+    },
+    {
+      "color": "#fa7cd9",
+      "radius": 6.0,
+      "x": 2268.0,
+      "y": 276.0
+    }
+  ],
+  "exit": {
+    "x": 2348.0,
+    "y": 288
+  },
+  "fireflies": [],
+  "height": 416,
+  "hints": [
+    {
+      "height": 32,
+      "kind": "throw",
+      "width": 104,
+      "x": 40,
+      "y": 336
+    },
+    {
+      "height": 24,
+      "kind": "crystal",
+      "width": 24,
+      "x": 192,
+      "y": 344
+    },
+    {
+      "height": 40,
+      "kind": "jump",
+      "width": 32,
+      "x": 696,
+      "y": 336
+    },
+    {
+      "height": 32,
+      "kind": "color",
+      "width": 152,
+      "x": 1096,
+      "y": 328
+    },
+    {
+      "height": 40,
+      "kind": "jump",
+      "width": 64,
+      "x": 1384,
+      "y": 320
+    },
+    {
+      "height": 32,
+      "kind": "action",
+      "width": 56,
+      "x": 2312,
+      "y": 256
+    }
+  ],
+  "id": "zone2",
+  "lights": [
+    {
+      "color": "#ffc483",
+      "flicker": {
+        "amount": 0.1,
+        "hz": 4
+      },
+      "power": 4.2,
+      "radius": 4.0,
+      "x": 108.0,
+      "y": 314.0
+    },
+    {
+      "color": "#d6efff",
+      "flicker": {
+        "amount": 0.03,
+        "hz": 2
+      },
+      "power": 8,
+      "radius": 9.6,
+      "x": 468.0,
+      "y": 260.0
+    },
+    {
+      "color": "#eddcff",
+      "flicker": {
+        "amount": 0.04,
+        "hz": 1
+      },
+      "power": 8,
+      "radius": 10.4,
+      "x": 772.0,
+      "y": 188.0
+    },
+    {
+      "color": "#eaf4ff",
+      "flicker": {
+        "amount": 0.05,
+        "hz": 1.2
+      },
+      "power": 9,
+      "radius": 7.2,
+      "x": 1172.0,
+      "y": 316.0
+    },
+    {
+      "color": "#ffe4be",
+      "flicker": {
+        "amount": 0.06,
+        "hz": 1.8
+      },
+      "power": 6,
+      "radius": 5.6,
+      "x": 1380.0,
+      "y": 316.0
+    },
+    {
+      "color": "#c1e5ff",
+      "flicker": {
+        "amount": 0,
+        "hz": 0
+      },
+      "power": 5,
+      "radius": 8,
+      "x": 2356.0,
+      "y": 268.0
+    }
+  ],
+  "materials": "../../../content/materials.json",
+  "pools": [],
+  "spawn": {
+    "x": 60.0,
+    "y": 368
+  },
+  "title": "II. Кристальный грот",
+  "version": 1,
+  "width": 2400
+}

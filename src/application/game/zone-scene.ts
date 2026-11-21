@@ -4,6 +4,7 @@ import { ScriptLights } from "@domain/engine/scripting/script-lights";
 import { clampScriptPosition, MAX_SCRIPT_LIGHTS } from "@domain/engine/scripting/script-limits";
 import { FIXED_STEP_SECONDS } from "@domain/engine/sim/fixed-step";
 import { Camera, LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
+import { CRYSTAL_POWER, Crystals } from "@domain/game/crystals";
 import { Fireflies, FIREFLY_COLOR, FIREFLY_RADIUS } from "@domain/game/fireflies";
 import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, Flares, selectFlareColor } from "@domain/game/flares";
 import { Player, type PlayerContent } from "@domain/game/player";
@@ -11,6 +12,7 @@ import { ZoneProgress } from "@domain/game/zone-progress";
 import { InputAction, InputState } from "../dto/input-state";
 import type { RenderFrame } from "../dto/render-frame";
 import { RcSprite } from "../dto/rc-sprite";
+import type { LightProbe } from "../ports/light-probe";
 import type { InputSource } from "../ports/input-source";
 import { HintEvent, HintPolicy } from "./hint-policy";
 import type { LoadedZone } from "./load-zone";
@@ -28,21 +30,31 @@ function inLighting(frame: RenderFrame, x: number, y: number, radius: number): b
     && y + radius >= frame.zoneY && y - radius < frame.zoneY + LIGHTING_HEIGHT;
 }
 
+function packedTint(color: LinearColor): number {
+  return (Math.round(linearToSrgb(color.r) * 255) << 24)
+    | (Math.round(linearToSrgb(color.g) * 255) << 16)
+    | (Math.round(linearToSrgb(color.b) * 255) << 8);
+}
+
 export class ZoneScene {
   readonly player: Player;
   readonly progress: ZoneProgress;
   readonly flares: Flares;
   readonly fireflies: Fireflies;
+  readonly crystals: Crystals;
   readonly emitterCapacity: number;
   readonly spriteCapacity: number;
   readonly camera: Camera;
   readonly bounceEnabled = true;
   beginScriptStep?: () => void;
   audio?: ZoneAudio;
+  probe?: LightProbe;
   selectedColor = 0;
   readonly hints: HintPolicy;
   time = 0;
   tourProgress = 0;
+  private readonly crystalTints: Uint32Array;
+  private readonly incident: Float32Array;
   private readonly lightTints: Uint32Array;
   private readonly inputState = new InputState();
   private readonly scriptLights: ScriptLights;
@@ -50,6 +62,7 @@ export class ZoneScene {
   private renderedY = 0;
   private tourStep = 0;
   private nextTourThrow = FIRST_THROW;
+  private readonly crystalTourThrow: number;
   private lightRevision = 0;
 
   constructor(
@@ -59,16 +72,21 @@ export class ZoneScene {
     const { definition, terrain, liquid, world } = zone;
     this.player = new Player(player, definition.spawn, terrain, liquid);
     this.progress = new ZoneProgress(definition);
-    this.hints = new HintPolicy(definition.hints);
+    this.hints = new HintPolicy(definition.hints, definition.crystals.length > 0);
     this.flares = new Flares(terrain);
     this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
+    this.crystals = new Crystals(definition.crystals);
+    this.incident = new Float32Array(definition.crystals.length);
+    const first = definition.crystals[0];
+    this.crystalTourThrow = tourSeconds && first
+      ? Math.max(1, Math.round(tourSeconds / FIXED_STEP_SECONDS * (first.x - definition.spawn.x)
+        / (definition.exit.x - definition.spawn.x))) : -1;
+    if (this.crystalTourThrow > 0) this.nextTourThrow = this.crystalTourThrow;
     this.scriptLights = new ScriptLights(tourSeconds ? 0 : MAX_SCRIPT_LIGHTS);
-    this.spriteCapacity = definition.lights.length + this.fireflies.count + FLARE_LIMIT + 1;
+    this.spriteCapacity = definition.lights.length + this.fireflies.count + FLARE_LIMIT + definition.crystals.length + 1;
     this.emitterCapacity = this.spriteCapacity - 1 + this.scriptLights.x.length;
-    this.lightTints = Uint32Array.from(definition.lights, ({ color }) =>
-      (Math.round(linearToSrgb(color.r) * 255) << 24)
-      | (Math.round(linearToSrgb(color.g) * 255) << 16)
-      | (Math.round(linearToSrgb(color.b) * 255) << 8));
+    this.lightTints = Uint32Array.from(definition.lights, ({ color }) => packedTint(color));
+    this.crystalTints = Uint32Array.from(definition.crystals, ({ color }) => packedTint(color));
     this.camera = new Camera(world.width, world.height);
     this.snapCamera();
   }
@@ -82,6 +100,8 @@ export class ZoneScene {
     this.flares.clear();
     this.scriptLights.clear();
     this.fireflies.reset();
+    this.crystals.reset();
+    this.incident.fill(0);
     this.hints.reset();
     this.audio?.reset();
     this.time = this.selectedColor = 0;
@@ -101,7 +121,12 @@ export class ZoneScene {
       dy = this.renderedY + this.inputState.aimY * VIEW_HEIGHT - originY;
       if (Math.abs(dx) > 0.1) this.player.facing = Math.sign(dx);
     }
-    if (!this.flares.throwFrom(x, originY, dx, dy, color)) return false;
+    return this.emitFlare(dx, dy, color);
+  }
+
+  private emitFlare(dx: number, dy: number, color: number | LinearColor): boolean {
+    const { x, y } = this.player;
+    if (!this.flares.throwFrom(x, y - 8, dx, dy, color)) return false;
     this.audio?.throwFlare(x, this.camera.x);
     this.lightRevision++;
     return true;
@@ -144,6 +169,14 @@ export class ZoneScene {
     if (this.progress.update(this.player, interact)) this.snapCamera();
     else this.followPlayer();
     if (this.progress.finished) events |= HintEvent.action;
+    else if (interact) {
+      const crystal = this.crystals.interact(this.player.x, this.player.y - this.player.height / 2);
+      if (crystal >= 0) {
+        events |= HintEvent.crystal;
+        this.lightRevision++;
+        this.audio?.hitCrystal(crystal, this.crystals.x[crystal], this.camera.x);
+      }
+    }
 
     let color = -1;
     for (let i = 0; i < COLOR_ACTIONS.length; i++) {
@@ -160,7 +193,7 @@ export class ZoneScene {
   };
 
   private stepAudio(dt: number): void {
-    this.audio?.step(dt, this.player, this.camera.x, this.flares, this.fireflies, this.progress.finished);
+    this.audio?.step(dt, this.player, this.camera.x, this.flares, this.fireflies, this.progress.finished, this.crystals);
   }
 
   private snapCamera(): void {
@@ -176,6 +209,10 @@ export class ZoneScene {
   }
 
   private advanceLights(dt: number): void {
+    if (this.incident.length) {
+      this.probe?.readPoints(this.incident, this.time);
+      this.crystals.step(dt, this.incident);
+    }
     this.flares.step(dt);
     this.fireflies.step(dt, this.time, this.player.x, this.player.y, this.hints.showDirection);
   }
@@ -204,7 +241,9 @@ export class ZoneScene {
       this.time = this.tourStep * FIXED_STEP_SECONDS;
       this.positionTourPlayer(this.tourStep / length);
       if (this.tourStep === this.nextTourThrow) {
-        this.throwFlare(false);
+        // Drop the first grotto flare beneath the crystal in the divider's shadow.
+        if (this.tourStep === this.crystalTourThrow) this.emitFlare(0, 1, this.selectedColor);
+        else this.throwFlare(false);
         this.selectedColor = (this.selectedColor + 1) % FLARE_COLORS.length;
         this.nextTourThrow += THROW_INTERVAL;
       }
@@ -243,6 +282,20 @@ export class ZoneScene {
         frame.addSprite(Math.floor(x), Math.floor(y), 2, 2,
           (FIREFLY_SPRITE_RGB << 8) | Math.round(power * 255), RcSprite.firefly);
       }
+    }
+    const crystals = this.crystals;
+    for (let i = 0; i < crystals.entities.length; i++) {
+      const { x, y, radius, color } = crystals.entities[i];
+      if (!inLighting(frame, x, y, radius)) continue;
+      const strength = crystals.strength[i];
+      if (strength > 0.01) {
+        frame.addEmitter(x, y, radius, color.r, color.g, color.b, strength * CRYSTAL_POWER);
+      }
+      if (x + radius < frame.cameraX || x - radius >= frame.cameraX + VIEW_WIDTH
+          || y + radius < frame.cameraY || y - radius >= frame.cameraY + VIEW_HEIGHT) continue;
+      frame.addProbe(i, x, y, radius);
+      const alpha = Math.min(255, Math.round(20 + 235 * strength));
+      frame.addSprite(Math.round(x) - 5, Math.round(y) - 7, 11, 15, this.crystalTints[i] | alpha, RcSprite.crystal);
     }
     const flares = this.flares;
     for (let i = 0; i < FLARE_LIMIT; i++) {

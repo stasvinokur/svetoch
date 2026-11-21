@@ -15,7 +15,7 @@ export class FrameOrchestrator {
     private readonly scheduler: FrameScheduler,
     private readonly fixedStep: FixedStep,
     private readonly renderer: Renderer,
-    private readonly frame: RenderFrame,
+    private frame: RenderFrame,
     private readonly simulate: (stepSeconds: number) => void,
     private readonly buildFrame: (frame: RenderFrame, alpha: number, timeMs: number) => void,
     private readonly onRendered?: () => void,
@@ -33,6 +33,12 @@ export class FrameOrchestrator {
     this.running = false;
     this.scheduler.stop();
     this.onPauseChange(false);
+  }
+
+  setFrame(frame: RenderFrame): void {
+    this.frame = frame;
+    this.previousTimeMs = undefined;
+    this.fixedStep.reset();
   }
 
   get isSimulationPaused(): boolean { return this.simulationPaused || this.paused; }

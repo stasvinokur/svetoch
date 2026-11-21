@@ -1,6 +1,7 @@
 import { FIXED_STEP_SECONDS } from "@domain/engine/sim/fixed-step";
 import { Rng } from "@domain/engine/sim/rng";
 import { VIEW_WIDTH } from "@domain/engine/world/camera";
+import { CRYSTAL_VOICES, type Crystals, selectCrystalVoices } from "@domain/game/crystals";
 import type { Fireflies } from "@domain/game/fireflies";
 import { FLARE_LIMIT, type Flares } from "@domain/game/flares";
 import type { Player } from "@domain/game/player";
@@ -17,7 +18,7 @@ function panAt(x: number, cameraX: number): number {
 }
 
 export class ZoneAudio {
-  private readonly cues = new AudioCues(32, FLARE_LIMIT);
+  private readonly cues = new AudioCues(32, FLARE_LIMIT, CRYSTAL_VOICES);
   private readonly rng: Rng;
   private stride = 0;
   private flyIn = 0.8;
@@ -25,7 +26,7 @@ export class ZoneAudio {
   private muted = false;
 
   constructor(private readonly output: AudioOutput, private readonly probe: LightProbe,
-              private readonly zone: string, seed: number) {
+              private zone: string, seed: number) {
     this.rng = new Rng(seed);
   }
 
@@ -43,13 +44,29 @@ export class ZoneAudio {
   reset(): void {
     this.stride = this.openness = this.cues.count = 0;
     this.flyIn = 0.8;
+    this.cues.crystalId.fill(-1);
+    this.cues.crystalLevel.fill(0);
+    this.cues.flareLevel.fill(0);
+    this.output.playCues(this.cues);
+  }
+
+  setZone(id: string): void {
+    this.zone = id;
+    this.reset();
   }
 
   throwFlare(x: number, cameraX: number): void {
     this.cues.add(AudioCue.throwFlare, panAt(x, cameraX), 1);
   }
 
-  step(dt: number, player: Player, cameraX: number, flares: Flares, flies: Fireflies, finished: boolean): void {
+  hitCrystal(index: number, x: number, cameraX: number): void {
+    this.cues.add(AudioCue.crystal, panAt(x, cameraX), 1, index);
+  }
+
+  step(
+    dt: number, player: Player, cameraX: number, flares: Flares, flies: Fireflies, finished: boolean,
+    crystals: Crystals,
+  ): void {
     this.openness = smoothOpenness(this.openness,
       lightOpenness(this.probe.readLight(player.x, player.y - player.height / 2)), dt);
     this.output.setMood(audioMoodPolicy(this.openness, this.zone, player.inLiquid));
@@ -63,6 +80,17 @@ export class ZoneAudio {
       const distance = Math.hypot(x - player.x, flares.y[i] - player.y);
       this.cues.flarePan[i] = panAt(x, cameraX);
       this.cues.flareLevel[i] = finished ? 0 : flares.power[i] * Math.max(0, 1 - distance / 300);
+    }
+    const { crystalId, crystalLevel, crystalPan } = this.cues;
+    if (finished) {
+      crystalId.fill(-1);
+      crystalLevel.fill(0);
+    } else {
+      selectCrystalVoices(crystals.charge, crystals.x, crystals.y, player.x, player.y - player.height / 2,
+        crystalId, crystalLevel);
+      for (let i = 0; i < crystalId.length; i++) {
+        if (crystalId[i] >= 0) crystalPan[i] = panAt(crystals.x[crystalId[i]], cameraX);
+      }
     }
     this.output.playCues(this.cues);
     this.cues.count = 0;

@@ -1,8 +1,47 @@
 import { AudioCue, type AudioCues } from "@app/dto/audio-cues";
+import { CRYSTAL_VOICES } from "@domain/game/crystals";
 import { Rng } from "@domain/engine/sim/rng";
 import { MAX_VOICES, VoicePool } from "./voice-pool";
 
 const NOTES = [523.25, 587.33, 659.25, 783.99, 880];
+
+const PENTATONIC = [0, 2, 4, 7, 9];
+
+function crystalFrequency(index: number): number {
+  return 82.41 * 2 ** (Math.floor(index / PENTATONIC.length) + PENTATONIC[index % PENTATONIC.length] / 12);
+}
+
+class CrystalVoice {
+  private readonly tone: OscillatorNode;
+  private readonly gain: GainNode;
+  private readonly panner: StereoPannerNode;
+  id = -1;
+  private level = 0;
+  private pan = 0;
+
+  constructor(context: AudioContext, output: AudioNode) {
+    this.tone = context.createOscillator();
+    this.tone.type = "sine";
+    this.gain = context.createGain();
+    this.gain.gain.value = 0;
+    this.panner = context.createStereoPanner();
+    this.tone.connect(this.gain).connect(this.panner).connect(output);
+    this.tone.start();
+  }
+
+  update(id: number, pan: number, level: number, now: number): void {
+    if (id >= 0 && id !== this.id) this.tone.frequency.setTargetAtTime(crystalFrequency(id), now, 0.015);
+    if (Math.abs(pan - this.pan) > 0.012) {
+      this.panner.pan.setTargetAtTime(pan, now, 0.05);
+      this.pan = pan;
+    }
+    if (Math.abs(level - this.level) > 0.006 || (level === 0 && this.level !== 0)) {
+      this.gain.gain.setTargetAtTime(0.033 * level, now, 0.08);
+      this.level = level;
+    }
+    this.id = id;
+  }
+}
 
 class EffectVoice {
   private readonly filter: BiquadFilterNode;
@@ -46,6 +85,7 @@ class EffectVoice {
       case AudioCue.step: duration = 0.10; volume = 0.43; peak = note ? 720 : 230; end = 110; q = 0.9; break;
       case AudioCue.jump: duration = 0.17; volume = 0.17; peak = 140; end = 310; q = 0; break;
       case AudioCue.land: duration = 0.21; volume = 0.60; peak = 270; end = 95; q = 0.65; break;
+      case AudioCue.crystal: duration = 0.46; volume = 0.27; peak = end = crystalFrequency(note) * 2; q = 0; break;
       case AudioCue.firefly: duration = 0.53; volume = 0.10; peak = end = NOTES[note]; q = 0; break;
     }
     const frequency = this.source(q === 0, now);
@@ -87,6 +127,7 @@ class EffectVoice {
 
 export class EffectVoices {
   private readonly voices: EffectVoice[] = [];
+  private readonly crystals: CrystalVoice[] = [];
   private readonly pool = new VoicePool();
   private readonly flareVoices = new Int8Array(MAX_VOICES).fill(-1);
 
@@ -105,9 +146,29 @@ export class EffectVoices {
     noise.loop = true;
     for (let i = 0; i < MAX_VOICES; i++) this.voices.push(new EffectVoice(context, noise, output));
     noise.start();
+    for (let i = 0; i < CRYSTAL_VOICES; i++) this.crystals.push(new CrystalVoice(context, output));
   }
 
   play(cues: AudioCues, now: number): void {
+    // Keep a crystal on its oscillator even if its rank changes.
+    for (let i = 0; i < this.crystals.length; i++) {
+      const voice = this.crystals[i];
+      const slot = cues.crystalId.indexOf(voice.id);
+      if (voice.id >= 0 && slot >= 0) voice.update(voice.id, cues.crystalPan[slot], cues.crystalLevel[slot], now);
+      else voice.update(-1, 0, 0, now);
+    }
+    for (let slot = 0; slot < cues.crystalId.length; slot++) {
+      const id = cues.crystalId[slot];
+      if (id < 0) continue;
+      let free: CrystalVoice | undefined;
+      let alreadyPlaying = false;
+      for (let i = 0; i < this.crystals.length; i++) {
+        const voice = this.crystals[i];
+        if (voice.id === id) alreadyPlaying = true;
+        if (voice.id < 0) free ??= voice;
+      }
+      if (!alreadyPlaying) free?.update(id, cues.crystalPan[slot], cues.crystalLevel[slot], now);
+    }
     const flareCount = Math.min(this.flareVoices.length, cues.flareLevel.length);
     for (let i = 0; i < flareCount; i++) {
       const voice = this.flareVoices[i];

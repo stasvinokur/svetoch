@@ -4,6 +4,7 @@ export const enum AudioCue {
   jump,
   land,
   firefly,
+  crystal,
 }
 
 /** One fixed step. Flare arrays use stable slots and zero level for silence. */
@@ -14,9 +15,15 @@ export class AudioCues {
   readonly note: Uint8Array;
   readonly flarePan: Float32Array;
   readonly flareLevel: Float32Array;
+  readonly crystalId: Int16Array;
+  readonly crystalPan: Float32Array;
+  readonly crystalLevel: Float32Array;
   count = 0;
 
-  constructor(eventCapacity: number, flareCapacity: number) {
+  constructor(eventCapacity: number, flareCapacity: number, crystalCapacity = 0) {
+    this.crystalId = new Int16Array(crystalCapacity).fill(-1);
+    this.crystalPan = new Float32Array(crystalCapacity);
+    this.crystalLevel = new Float32Array(crystalCapacity);
     this.kind = new Uint8Array(eventCapacity);
     this.pan = new Float32Array(eventCapacity);
     this.level = new Float32Array(eventCapacity);

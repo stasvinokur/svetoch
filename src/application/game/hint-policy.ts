@@ -7,6 +7,7 @@ export const HintEvent = {
   color: 4,
   jump: 8,
   action: 16,
+  crystal: 32,
 } as const;
 
 const THROW_DELAY = 1;
@@ -17,11 +18,16 @@ const TIME_EPSILON = 1e-8;
 export class HintPolicy {
   active: HintKind | null = null;
   showDirection = false;
+  private readonly regionalThrow: boolean;
+  private readonly regionalColor: boolean;
   private used = 0;
   private firstThrowAt = Infinity;
   private idleSince = 0;
 
-  constructor(private readonly hints: ZoneDefinition["hints"]) {}
+  constructor(private readonly hints: ZoneDefinition["hints"], regional = false) {
+    this.regionalThrow = regional && hints.some((hint) => hint.kind === "throw");
+    this.regionalColor = regional && hints.some((hint) => hint.kind === "color");
+  }
 
   reset(): void {
     this.active = null;
@@ -41,13 +47,18 @@ export class HintPolicy {
 
   private choose(time: number, x: number, y: number, atExit: boolean): HintKind | null {
     if (atExit && !(this.used & HintEvent.action)) return "action";
+    const canThrow = !(this.used & HintEvent.throw) && time + TIME_EPSILON >= THROW_DELAY;
+    const canColor = !(this.used & HintEvent.color)
+      && (this.regionalColor || time - this.firstThrowAt + TIME_EPSILON >= COLOR_DELAY);
     for (let i = 0; i < this.hints.length; i++) {
       const hint = this.hints[i];
-      if ((hint.kind === "jump" || hint.kind === "action") && !(this.used & HintEvent[hint.kind])
-          && overlaps(x, y, hint)) return hint.kind;
+      if (!overlaps(x, y, hint) || this.used & HintEvent[hint.kind]) continue;
+      if (hint.kind === "throw" && (!this.regionalThrow || !canThrow)) continue;
+      if (hint.kind === "color" && (!this.regionalColor || !canColor)) continue;
+      return hint.kind;
     }
-    if (!(this.used & HintEvent.throw) && time + TIME_EPSILON >= THROW_DELAY) return "throw";
-    if (!(this.used & HintEvent.color) && time - this.firstThrowAt + TIME_EPSILON >= COLOR_DELAY) return "color";
+    if (!this.regionalThrow && canThrow) return "throw";
+    if (!this.regionalColor && canColor) return "color";
     return null;
   }
 }

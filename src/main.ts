@@ -10,6 +10,7 @@ import { XRay } from "@app/engine/xray";
 import { DemoScene, SCENE_HEIGHT, SCENE_WIDTH } from "@app/game/demo-scene";
 import { LoadZone, type LoadedZone } from "@app/game/load-zone";
 import { ZoneAudio } from "@app/game/zone-audio";
+import { ZoneNavigation, type PlayableZone } from "@app/game/zone-navigation";
 import { ZoneScene } from "@app/game/zone-scene";
 import { MAX_EXTRA_LIGHTS, SandboxScene } from "@app/game/sandbox-scene";
 import type { AudioOutput } from "@app/ports/audio-output";
@@ -30,7 +31,7 @@ import { RafScheduler } from "@infra/browser/raf-scheduler";
 import { SandboxPointerInput } from "@infra/browser/sandbox-pointer-input";
 import { SPRITE_PASS } from "@infra/webgl2/gpu-pass-timer";
 import { GlContext } from "@infra/webgl2/gl-context";
-import { RadianceRenderer } from "@infra/webgl2/radiance-renderer";
+import { RadianceRenderer, type RadianceScene } from "@infra/webgl2/radiance-renderer";
 import { describePasses, measureSyncSummary } from "@infra/webgl2/rc/benchmark-report";
 import { QualityCalibrator } from "@infra/webgl2/rc/quality-calibrator";
 import { SyncBenchmark } from "@infra/webgl2/rc/sync-benchmark";
@@ -45,10 +46,33 @@ import { TitleScreen } from "@ui/title/title-screen";
 import { XRayPanel } from "@ui/xray/xray-panel";
 import zoneManifest from "../assets/zones/zone1/zone.json?url&no-inline";
 import zoneMaterials from "../assets/zones/zone1/material.png?url&no-inline";
+import grottoManifest from "../assets/zones/zone2/zone.json?url&no-inline";
+import grottoMaterials from "../assets/zones/zone2/material.png?url&no-inline";
 import palette from "../content/materials.json";
 import player from "../content/player.json";
 import { version } from "../package.json";
 import "./demo.css";
+
+function loadPlayableZone(id: PlayableZone): Promise<LoadedZone> {
+  const loader = id === "zone2" ? new BrowserZoneAssets(grottoManifest, grottoMaterials)
+    : new BrowserZoneAssets(zoneManifest, zoneMaterials);
+  return new LoadZone(loader, palette).execute();
+}
+
+function renderScene(scene: ZoneScene | SandboxScene, readPlayerLight: boolean): RadianceScene {
+  const game = scene instanceof ZoneScene ? scene : null;
+  const zone = game?.zone;
+  return {
+    world: scene.world,
+    materials: zone?.materials ?? SANDBOX_MATERIALS,
+    emitterCapacity: scene.emitterCapacity,
+    outsideMaterial: zone?.stone,
+    liquidMaterial: zone?.liquid,
+    spriteCapacity: game?.spriteCapacity,
+    probeCapacity: zone?.definition.crystals.length,
+    readPlayerLight,
+  };
+}
 
 const QUALITY_RESUME_DELAY_MS = 2500;
 
@@ -92,7 +116,7 @@ function startCore(screen: DemoScreen, context: GlContext): void {
   new FrameOrchestrator(scheduler, new FixedStep(), renderer, frame, scene.simulate, scene.buildFrame).start();
 }
 
-function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, game: ZoneScene, available: () => boolean) {
+function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, getGame: () => ZoneScene, available: () => boolean) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = "~ Python";
@@ -121,6 +145,7 @@ function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, game: ZoneScen
       import("@ui/console/python-console"),
     ]).then(([{ createScriptRuntime }, { ApplyScriptCommands }, { PythonConsole }]) => {
       const runtime = createScriptRuntime();
+      const game = getGame();
       commands = new ApplyScriptCommands(runtime, game.world.width, game.world.height,
         BLOCK_SIZE, game.applyScriptCommand);
       game.beginScriptStep = commands.beginStep;
@@ -150,7 +175,16 @@ function mountPythonConsole(screen: DemoScreen, hud: HTMLElement, game: ZoneScen
       event.stopImmediatePropagation();
     }
   }, true);
-  return { isOpen: () => open, close: () => show(false), reset: () => commands?.reset() };
+  return {
+    isOpen: () => open,
+    close: () => show(false),
+    reset: () => commands?.reset(),
+    setGame(game: ZoneScene): void {
+      if (!commands) return;
+      commands.setTarget(game.world.width, game.world.height, game.applyScriptCommand);
+      game.beginScriptStep = commands.beginStep;
+    },
+  };
 }
 
 function startRadiance(
@@ -178,13 +212,15 @@ function startRadiance(
   const requestedSeconds = readInteger(params, "seconds", 60, 1, 60);
   const seconds = zone ? requestedSeconds : Math.max(4, requestedSeconds);
   let consolePanel: ReturnType<typeof mountPythonConsole> | undefined;
-  const overlaysAvailable = (): boolean => !title?.visible && !menu?.isOpen;
-  const game = zone ? new ZoneScene(zone, player, recording ? null : new KeyboardPointerInput(canvas,
-    () => !overlaysAvailable() || (consolePanel?.isOpen() ?? false)), seed, recording ? seconds : 0) : null;
+  const overlaysAvailable = (): boolean => !title?.visible && !menu?.isOpen && !navigation.loading;
+  const input = zone && !recording ? new KeyboardPointerInput(canvas,
+    () => !overlaysAvailable() || (consolePanel?.isOpen() ?? false)) : null;
+  let game = zone ? new ZoneScene(zone, player, input, seed, recording ? seconds : 0) : null;
   const sandbox = game ? null
     : new SandboxScene(recording ? null : new SandboxPointerInput(canvas), seed, extraLights, recording);
-  const scene = game ?? sandbox!;
-  if (game) {
+  let scene = game ?? sandbox!;
+
+  function exposeZone(game: ZoneScene): void {
     const world = game.world;
     window.__SVETOCH_ZONE__ = {
       id: game.zone.definition.id,
@@ -200,27 +236,25 @@ function startRadiance(
       },
     };
   }
+  if (game) exposeZone(game);
   const bench = recording ? new BenchmarkRun(seconds, scene, game !== null) : null;
-  const frame = new RenderFrame(game?.spriteCapacity ?? 0, scene.emitterCapacity);
+  let frame = new RenderFrame(game?.spriteCapacity ?? 0, scene.emitterCapacity, game?.crystals.entities.length);
   const clock = new PerformanceClock();
   const metrics = new BrowserFrameMetrics();
   const scheduler = new RafScheduler(metrics.observeRaf);
-  const renderer = new RadianceRenderer(context, canvas, scene.world, zone?.materials ?? SANDBOX_MATERIALS,
-    scene.emitterCapacity, QUALITY_STEPS[step], forceByte, metrics, zone?.stone, game?.spriteCapacity,
-    zone?.liquid, game !== null && !recording);
+  const renderer = new RadianceRenderer(context, canvas, renderScene(scene, game !== null && !recording),
+    QUALITY_STEPS[step], forceByte, metrics);
+  if (game) game.probe = renderer;
   const xrayState = new XRay(renderer);
-  const menu = game && !recording ? new GameMenu(screen, toggleMenu, () => {
-    consolePanel?.reset();
-    game.restart();
-    renderer.resetLightingHistory();
-    setMenuOpen(false);
-  }) : null;
+  const navigation = new ZoneNavigation(loadPlayableZone, activateZone);
+  const menu = game && !recording ? new GameMenu(screen, toggleMenu, restartZone, chooseZone) : null;
   const hud = new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game, menu?.settings);
-  const zoneHud = menu ? new ZoneHud(screen.stage, hud.panel) : null;
+  const zoneHud = menu ? new ZoneHud(screen.stage, hud.panel, () => chooseZone("zone2")) : null;
+  if (game) zoneHud?.setZone(game.zone.definition.id);
   const hints = menu ? new ZoneHints(screen.stage) : null;
   const zoneAudio = game && audio ? new ZoneAudio(audio, renderer, game.zone.definition.id, seed) : null;
   const syncAudioPause = (): void => {
-    if (document.hidden || menu?.isOpen) audio?.pause();
+    if (document.hidden || menu?.isOpen || navigation.loading) audio?.pause();
     else audio?.resume();
   };
   if (game && zoneAudio && audio) {
@@ -248,16 +282,16 @@ function startRadiance(
   let published = false;
 
   const loop = new FrameOrchestrator(
-    scheduler, new FixedStep(), renderer, frame, scene.simulate,
+    scheduler, new FixedStep(), renderer, frame, (dt) => scene.simulate(dt),
     bench ? (destination, _alpha, time) => {
       if (bench.buildFrame(destination, time)) renderer.resetGpuSamples();
-    } : scene.buildFrame,
+    } : (destination, alpha) => scene.buildFrame(destination, alpha),
     () => {
       hasFrame = true;
       hud.countFrame();
       hints?.position(frame);
       if (bench) {
-        bench.recordFrame(metrics.cpuMs, frame.emitterCount);
+        bench.recordFrame(metrics.cpuMs, frame.emitterCount, game?.crystals.activeCount ?? 0);
         if (bench.completed) loop.stop();
       }
     },
@@ -464,12 +498,61 @@ function startRadiance(
   function setMenuOpen(open: boolean): void {
     if (!menu) return;
     menu.show(open);
-    loop.setSimulationPaused(open);
+    loop.setSimulationPaused(open || navigation.loading);
     if (!open) resetQualityAfterPause();
     syncAudioPause();
     if (open) menu.mute.checked = zoneAudio?.isMuted ?? false;
     else canvas.focus({ preventScroll: true });
     updateGameHud();
+  }
+
+  function restartZone(): void {
+    if (!game || navigation.loading) return;
+    consolePanel?.reset();
+    game.restart();
+    renderer.resetLightingHistory();
+    setMenuOpen(false);
+  }
+
+  function activateZone(zone: LoadedZone): void {
+    const next = new ZoneScene(zone, player, input, seed);
+    const nextFrame = new RenderFrame(next.spriteCapacity, next.emitterCapacity, next.crystals.entities.length);
+    renderer.replaceScene(renderScene(next, true));
+    scene = game = next;
+    frame = nextFrame;
+    loop.setFrame(frame);
+    game.probe = renderer;
+    if (zoneAudio) {
+      zoneAudio.setZone(zone.definition.id);
+      game.audio = zoneAudio;
+    }
+    consolePanel?.setGame(game);
+    xrayState.invalidateSync();
+    xray.resetMeasurements();
+    zoneHud?.setZone(zone.definition.id);
+    exposeZone(game);
+  }
+
+  function chooseZone(id: PlayableZone): void {
+    if (game?.zone.definition.id === id && !navigation.loading) {
+      restartZone();
+      return;
+    }
+    const transition = navigation.open(id);
+    consolePanel?.close();
+    xray.close();
+    loop.setSimulationPaused(true);
+    syncAudioPause();
+    screen.controls.textContent = "Загрузка зоны…";
+    void transition.then((changed) => {
+      if (!changed) return;
+      screen.controls.textContent = "";
+      setMenuOpen(false);
+    }).catch((error) => {
+      console.error(error);
+      screen.controls.textContent = "Не удалось загрузить зону.";
+      setMenuOpen(menu?.isOpen ?? false);
+    });
   }
 
   function toggleMenu(): void {
@@ -480,7 +563,7 @@ function startRadiance(
   }
 
   if (game && zoneHud && menu) {
-    consolePanel = mountPythonConsole(screen, zoneHud.panel, game, overlaysAvailable);
+    consolePanel = mountPythonConsole(screen, zoneHud.panel, () => game!, overlaysAvailable);
     menu.mountToggle(zoneHud.panel);
     zoneHud.addSeparators();
     menu.mute.addEventListener("change", () => zoneAudio?.setMuted(menu.mute.checked));
@@ -588,7 +671,7 @@ async function start(context: GlContext): Promise<void> {
   let loadingZone = hasZone;
   try {
     const zone = loadingZone
-      ? await new LoadZone(new BrowserZoneAssets(zoneManifest, zoneMaterials), palette).execute()
+      ? await loadPlayableZone(params.get("zone") === "zone2" ? "zone2" : "zone1")
       : null;
     loadingZone = false;
     if (core) startCore(screen, context);

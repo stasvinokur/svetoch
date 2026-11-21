@@ -1,0 +1,70 @@
+from playwright.sync_api import expect
+
+from test_gi_sandbox import canvas_point, gi_page, luminance
+
+
+def test_menu_switches_zones_in_the_same_document_and_canvas(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?q=potato&fmt=8&skipintro=1")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.evaluate("window.originalCanvas = document.querySelector('canvas')")
+    menu = page.get_by_role("dialog", name="Меню")
+
+    for title, zone_id in [("II. Кристальный грот", "zone2"), ("I. Пещера", "zone1"),
+                           ("II. Кристальный грот", "zone2")]:
+        page.keyboard.press("Escape")
+        expect(menu).to_be_visible()
+        menu.get_by_role("button", name=title, exact=True).click()
+        page.wait_for_function("(id) => window.__SVETOCH_ZONE__?.id === id", arg=zone_id, timeout=45_000)
+        expect(menu).to_be_hidden()
+        frames = page.evaluate("window.giProbe.frames")
+        page.wait_for_function("(n) => window.giProbe.frames >= n + 2", arg=frames, timeout=45_000)
+        assert page.evaluate("window.originalCanvas === document.querySelector('canvas')")
+        assert page.evaluate("window.originalCanvas.getContext('webgl2').getError()") == 0
+    assert errors == []
+
+
+def test_crystal_lights_the_back_wall_after_the_flare_expires(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?zone=zone2&q=potato&fmt=8&skipintro=1")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.locator("canvas").focus()
+    page.keyboard.down("d")
+    try:
+        page.wait_for_function("window.__SVETOCH_ZONE__.playerX >= 201", timeout=35_000)
+    finally:
+        page.keyboard.up("d")
+
+    player_x, camera_x, camera_y = page.evaluate(
+        "(() => { const z = window.__SVETOCH_ZONE__; return [z.playerX, z.cameraX, z.cameraY]; })()"
+    )
+    assert abs(player_x - 204) < 9
+    # First crystal at (204, 348), behind the stone divider. Sample air beside it.
+    region = (int(213 - camera_x), int(341 - camera_y), 16, 11)
+    before = luminance(page, *region)
+    # Throw at the floor directly below the crystal, so the flare settles nearby.
+    page.mouse.click(*canvas_point(page, player_x - camera_x, 376 - camera_y))
+    page.wait_for_function("window.__SVETOCH_ZONE__.activeFlares === 1", timeout=15_000)
+    page.wait_for_function("window.__SVETOCH_ZONE__.activeFlares === 0", timeout=90_000)
+    assert luminance(page, *region) > before + 2
+
+    extinguished_at = page.evaluate("window.__SVETOCH_ZONE__.elapsed")
+    page.wait_for_function("(time) => window.__SVETOCH_ZONE__.elapsed >= time + 7",
+                           arg=extinguished_at, timeout=50_000)
+    assert luminance(page, *region) < before + 2
+    assert errors == []
+
+
+def test_grotto_auto_benchmark_publishes_the_completed_tour(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?bench=auto&zone=zone2&seconds=8&skipintro=1")
+    page.wait_for_function("window.__SVETOCH_BENCH__ !== undefined", timeout=90_000)
+    report = page.evaluate("window.__SVETOCH_BENCH__")
+    assert report["mode"] == "auto"
+    assert report["durationSeconds"] == 8
+    assert report["scene"]["id"] == "zone2"
+    assert report["tour"]["progress"] == 1.0
+    assert 0 < report["tour"]["emitters"]["p50"] <= report["tour"]["emitters"]["max"]
+    assert report["tour"]["chargedCrystals"]["max"] > 0
+    assert page.evaluate("window.__SVETOCH_ZONE__.playerX") == 2348
+    assert errors == []

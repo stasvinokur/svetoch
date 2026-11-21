@@ -29,6 +29,8 @@ class MemoryAudio implements AudioOutput {
   track: MusicTrack = "cave";
   playing = false;
   firstFlare = 0;
+  crystalVoice = -1;
+  crystalLevel = 0;
 
   start(): void { this.playing = true; }
   pause(): void { this.playing = false; }
@@ -42,11 +44,20 @@ class MemoryAudio implements AudioOutput {
       this.events.push({ kind: cues.kind[i], pan: cues.pan[i], note: cues.note[i] });
     }
     this.firstFlare = cues.flareLevel[0];
+    this.crystalVoice = cues.crystalId[0];
+    this.crystalLevel = cues.crystalLevel[0];
   }
 }
 
 class MemoryLight implements LightProbe {
   sample: LightSample | null = null;
+
+  crystalLights = new Float32Array(0);
+
+  readPoints(destination: Float32Array): void {
+    destination.fill(0);
+    destination.set(this.crystalLights);
+  }
 
   readLight(x: number, y: number): LightSample | null {
     const sample = this.sample;
@@ -106,4 +117,35 @@ test("plans cues from actual scene steps and keeps fire proportional to distance
   expect(sound.firstFlare).toBeGreaterThan(0);
   for (let tick = 0; tick < 90; tick++) scene.simulate(dt);
   expect(sound.firstFlare).toBe(0);
+});
+
+test("E emits the nearby crystal's tone and a pulse, while singing follows sampled charge", () => {
+  const { world, terrain, water } = terrainFixture();
+  world.pixels.fill(1, world.width * 80);
+  const color = { r: 1, g: 0, b: 1 };
+  const definition = { ...zoneFixture(), crystals: [
+    { x: 80, y: 73, radius: 5, color },
+    { x: 25, y: 73, radius: 5, color },
+  ] };
+  const input = new MemoryInput();
+  const sound = new MemoryAudio();
+  const light = new MemoryLight();
+  const scene = new ZoneScene({ definition, world, terrain, materials: [], stone: 1, liquid: water },
+    config, input, 2);
+  scene.audio = new ZoneAudio(sound, light, definition.id, 13);
+  scene.probe = light;
+  input.pressed = InputAction.interact;
+  scene.simulate(dt);
+  expect(sound.events).toEqual([{ kind: AudioCue.crystal, note: 1, pan: -0.921875 }]);
+  expect(scene.crystals.strength[1]).toBe(1);
+  expect(scene.crystals.charge[1]).toBe(0);
+  expect(sound.crystalVoice).toBe(-1);
+
+  light.crystalLights = Float32Array.of(0, 1);
+  for (let tick = 0; tick < 30; tick++) scene.simulate(dt);
+  expect(sound.crystalVoice).toBe(1);
+  expect(sound.crystalLevel).toBeCloseTo(1 - 5 / 150);
+  scene.restart();
+  expect(sound.crystalVoice).toBe(-1);
+  expect(sound.crystalLevel).toBe(0);
 });

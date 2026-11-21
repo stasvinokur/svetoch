@@ -1,5 +1,6 @@
 import { AudioCues } from "@app/dto/audio-cues";
 import type { AudioMood, AudioOutput, MusicTrack } from "@app/ports/audio-output";
+import { CRYSTAL_VOICES } from "@domain/game/crystals";
 import { FLARE_LIMIT } from "@domain/game/flares";
 
 // Silent PCM primes each media element on the gesture before the track URLs arrive.
@@ -37,7 +38,7 @@ export class GestureAudioOutput implements AudioOutput {
     try { context = new AudioContext(); } catch { return; }
     void context.resume().catch(ignoreRejection);
     const players = [primePlayer(), primePlayer()] as const;
-    this.pending = new AudioCues(32, FLARE_LIMIT);
+    this.pending = new AudioCues(32, FLARE_LIMIT, CRYSTAL_VOICES);
     void this.load(context, players).then((output) => {
       this.output = output;
       output.setTrack(this.track);
@@ -73,6 +74,10 @@ export class GestureAudioOutput implements AudioOutput {
     for (let i = 0; i < cues.count; i++) pending.add(cues.kind[i], cues.pan[i], cues.level[i], cues.note[i]);
     pending.flarePan.set(cues.flarePan);
     pending.flareLevel.set(cues.flareLevel);
+    pending.crystalId.fill(-1);
+    pending.crystalId.set(cues.crystalId);
+    pending.crystalPan.set(cues.crystalPan);
+    pending.crystalLevel.set(cues.crystalLevel);
   }
 
   setMuted(muted: boolean): void {
@@ -90,6 +95,8 @@ export class GestureAudioOutput implements AudioOutput {
     if (this.pending) {
       this.pending.count = 0;
       this.pending.flareLevel.fill(0);
+      this.pending.crystalId.fill(-1);
+      this.pending.crystalLevel.fill(0);
     }
     this.output?.pause();
   }

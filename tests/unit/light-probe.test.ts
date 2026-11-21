@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { RenderFrame } from "@app/dto/render-frame";
 import { averageProbePixels, ProbeReadback } from "@infra/webgl2/rc/probe-readback";
 
 test("averages linear RGBA16F readback and decodes RGBA8 per texel before averaging", () => {
@@ -74,4 +75,43 @@ test("keeps the pack buffer reserved until the fence signals and publishes a tim
   expect(probe.readLight(402, 170)).toMatchObject({ x: 400, y: 170, timeMs: 50 });
   expect(probe.readLight(400, 170)?.brightness).toBeCloseTo(4.0314);
   expect(probe.readLight(520, 170)).toBeNull();
+});
+
+test("gathers one strip, publishes by crystal index, and does not reuse stale data after a restart", () => {
+  const gl = new MemoryReadback();
+  const probe = new ProbeReadback(gl as unknown as WebGL2RenderingContext, true, 3);
+  const target = { width: 19, height: 1, framebuffer: {}, texture: {} };
+  const frame = new RenderFrame(0, 0, 3);
+  const light = new Float32Array(3);
+  frame.probeX = 11;
+  frame.probeY = 12;
+  frame.sceneTime = 1;
+  frame.addProbe(2, 40, 32, 6);
+  frame.addProbe(0, 16, 22, 4);
+  probe.issueStrip(target, frame, 1100);
+  expect(gl.reads).toEqual([[0, 0, 18, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0]]);
+  frame.clear();
+  frame.addProbe(1, 150, 170, 6);
+  probe.poll();
+  probe.readPoints(light, 1.1);
+  expect([...light]).toEqual([0, 0, 0]);
+
+  gl.ready = true;
+  probe.poll();
+  probe.readPoints(light, 1.1);
+  expect(light[0]).toBeCloseTo(16 * (128 / 255) ** 2);
+  expect(light[1]).toBe(0);
+  expect(light[2]).toBeCloseTo(light[0]);
+  expect(probe.readLight(11, 12)?.timeMs).toBe(1100);
+  probe.readPoints(light, 2);
+  expect([...light]).toEqual([0, 0, 0]);
+
+  frame.sceneTime = 2.1;
+  probe.issueStrip(target, frame, 2200);
+  probe.reset();
+  probe.poll();
+  probe.readPoints(light, 2.2);
+  expect([...light]).toEqual([0, 0, 0]);
+  expect(probe.available).toBe(true);
+  expect(probe.readLight(11, 12)).toBeNull();
 });

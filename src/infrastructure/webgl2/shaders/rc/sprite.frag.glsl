@@ -13,6 +13,7 @@ const int FLARE = 0;
 const int CANDLE = 8;
 const int BEACON = 9;
 const int FIREFLY = 10;
+const int CRYSTAL = 11;
 
 const vec3 PALETTE[6] = vec3[6](
   vec3(0.0), vec3(0.18, 0.22, 0.28), vec3(0.62, 0.68, 0.77),
@@ -72,7 +73,20 @@ vec3 firefly(vec3 tint) {
   return tint * (p.x + p.y == 0 ? 3.6 : 0.45) * vTint.a;
 }
 
+vec3 crystal(vec3 tint) {
+  vec2 p = floor(vUV * vec2(11.0, 15.0)) - vec2(5.0, 7.0);
+  if (abs(p.x) > min((p.y + 7.0) * 0.78, (7.0 - p.y) * 1.45)) discard;
+  float facet = p.x < floor(p.y * 0.18) ? 0.9 : 0.36;
+  if (p.x == floor(p.y * 0.18)) facet = 1.65;
+  float glow = max(0.0, (vTint.a - 0.08) / 0.92);
+  return tint * facet * (0.025 + 3.65 * glow) + vec3(0.18, 0.22, 0.25) * glow * glow * facet;
+}
+
 void main() {
+  if (vFlags == CRYSTAL) {
+    oColor = vec4(encodeRadiance(crystal(pow(vTint.rgb, vec3(2.2)))), 1.0);
+    return;
+  }
   if (vFlags == FLARE) {
     vec2 pixel = abs(floor(vUV * 3.0) - 1.0);
     if (pixel.x + pixel.y > 1.0) discard;

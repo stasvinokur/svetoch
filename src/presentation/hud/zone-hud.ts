@@ -7,9 +7,11 @@ export class ZoneHud {
   private readonly color = document.createElement("span");
   private readonly finish = document.createElement("section");
   private readonly duration = document.createElement("p");
+  private readonly next = document.createElement("button");
+  private readonly upcoming = document.createElement("p");
   private previousColor = -1;
 
-  constructor(stage: HTMLElement, parent: HTMLElement) {
+  constructor(stage: HTMLElement, parent: HTMLElement, goNext: () => void) {
     this.panel.className = "zone-hud";
     this.panel.setAttribute("aria-label", "Управление игрой");
     this.color.className = "zone-color light-color";
@@ -18,10 +20,19 @@ export class ZoneHud {
     this.finish.setAttribute("aria-live", "polite");
     const heading = document.createElement("h2");
     heading.textContent = "Зона пройдена";
-    this.finish.append(heading, this.duration);
+    this.next.type = "button";
+    this.next.textContent = "Дальше → II. Кристальный грот";
+    this.next.addEventListener("click", goNext);
+    this.upcoming.textContent = "III — скоро";
+    this.finish.append(heading, this.duration, this.next, this.upcoming);
     stage.append(this.finish);
     parent.prepend(this.color, this.panel);
     this.update(0, false, 0);
+  }
+
+  setZone(id: string): void {
+    this.next.hidden = id !== "zone1";
+    this.upcoming.hidden = id !== "zone2";
   }
 
   addSeparators(): void {

@@ -8,10 +8,10 @@ export class ApplyScriptCommands {
 
   constructor(
     private readonly runtime: ScriptRuntime,
-    private readonly width: number,
-    private readonly height: number,
+    private width: number,
+    private height: number,
     private readonly pixelsPerUnit: number,
-    private readonly apply: (command: ScriptCommand) => void,
+    private apply: (command: ScriptCommand) => void,
   ) {}
 
   run(source: string, emit: (event: ScriptEvent) => void): void {
@@ -29,6 +29,13 @@ export class ApplyScriptCommands {
       }
       emit(event);
     });
+  }
+
+  setTarget(width: number, height: number, apply: (command: ScriptCommand) => void): void {
+    this.reset();
+    this.width = width;
+    this.height = height;
+    this.apply = apply;
   }
 
   reset(): void {

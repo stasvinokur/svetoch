@@ -29,6 +29,6 @@ export function zoneFixture(): ZoneDefinition {
   return {
     id: "test", title: "Карта", width: 240, height: 120,
     spawn: { x: 20, y: 80 }, exit: { x: 200, y: 80 },
-    checkpoints: [{ x: 80, y: 80 }], lights: [], pools: [], fireflies: [], hints: [],
+    checkpoints: [{ x: 80, y: 80 }], lights: [], crystals: [], pools: [], fireflies: [], hints: [],
   };
 }

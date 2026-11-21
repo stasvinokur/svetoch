@@ -24,8 +24,13 @@ test("stores sprite and emitter components in fixed-capacity arrays and counts d
 });
 
 test("clears counters without replacing or growing any backing arrays", () => {
-  const frame = new RenderFrame(1, 1);
+  const frame = new RenderFrame(1, 1, 1);
   const arrays = Object.entries(frame).filter(([, value]) => ArrayBuffer.isView(value));
+  frame.addProbe(3, 12, 32, 4);
+  frame.addProbe(4, 8, 24, 5);
+  expect(frame.probeCount).toBe(1);
+  expect([...frame.probePoints]).toEqual([12, 32, 4]);
+  expect(frame.probeIndices[0]).toBe(3);
   frame.addSprite(1, 2, 3, 4, 0xffffffff, 15);
   frame.addSprite(0, 0, 0, 0, 0);
   frame.addEmitter(1, 2, 3, 1, 0, 0, 2, true);
@@ -33,6 +38,7 @@ test("clears counters without replacing or growing any backing arrays", () => {
   frame.addEmitter(0, 0, 0, 0, 0, 0, 0);
 
   frame.clear();
+  expect(frame.probeCount).toBe(0);
   expect([frame.spriteCount, frame.droppedSprites, frame.emitterCount, frame.droppedEmitters]).toEqual([0, 0, 0, 0]);
   frame.addSprite(7, 8, 9, 10, 0x12345678);
   frame.addEmitter(11, 12, 13, 0, 0, 1, 5);
@@ -43,6 +49,6 @@ test("clears counters without replacing or growing any backing arrays", () => {
 
   for (const [name, array] of arrays) {
     expect(Reflect.get(frame, name)).toBe(array);
-    expect(array.length).toBe(1);
+    expect(array.length).toBe(name === "probePoints" ? 3 : 1);
   }
 });

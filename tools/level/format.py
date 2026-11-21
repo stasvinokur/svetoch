@@ -10,7 +10,8 @@ FORMAT_VERSION = 1
 PACK_LIMIT = 500_000
 ZONE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
-HINT_KINDS = {"throw", "color", "jump", "action"}
+HINT_KINDS = {"throw", "color", "jump", "action", "crystal"}
+MAX_CRYSTALS = 32
 
 
 class LevelError(ValueError):
@@ -85,6 +86,12 @@ class Flicker:
 
 
 @dataclass(frozen=True)
+class Crystal(Point):
+    color: str
+    radius: float
+
+
+@dataclass(frozen=True)
 class Light(Point):
     color: str
     radius: float
@@ -125,6 +132,7 @@ class Entities:
     pools: tuple[Pool, ...]
     fireflies: tuple[Fireflies, ...]
     hints: tuple[Hint, ...]
+    crystals: tuple[Crystal, ...] | None = None
 
     def groups(self):
         yield "checkpoints", self.checkpoints
@@ -132,14 +140,16 @@ class Entities:
         yield "pools", self.pools
         yield "fireflies", self.fireflies
         yield "hints", self.hints
+        if self.crystals is not None:
+            yield "crystals", self.crystals
 
 
-def _object(value, path: str, keys: str) -> dict:
+def _object(value, path: str, keys: str, *, optional: str = "") -> dict:
     if not isinstance(value, dict):
         raise LevelError(f"{path}: expected an object")
     required = set(keys.split())
     missing = required - value.keys()
-    unknown = value.keys() - required
+    unknown = value.keys() - required - set(optional.split())
     if missing:
         raise LevelError(f"{path}: missing fields {', '.join(sorted(missing))}")
     if unknown:
@@ -255,6 +265,15 @@ def _rect(value, path: str, extra: str) -> Rect:
     )
 
 
+def _crystal(value, path: str) -> Crystal:
+    point = _point(value, path, "color radius")
+    return Crystal(
+        point.x, point.y,
+        _color(value["color"], f"{path}.color"),
+        _number(value["radius"], f"{path}.radius", positive=True, maximum=4096 / BLOCK_SIZE),
+    )
+
+
 def _light(value, path: str) -> Light:
     point = _point(value, path, "color radius power flicker")
     flicker = _object(value["flicker"], f"{path}.flicker", "amount hz")
@@ -297,13 +316,18 @@ def _hint(value, path: str) -> Hint:
 
 
 def parse_entities(value) -> Entities:
-    item = _object(value, "entities", "title spawn exit checkpoints lights pools fireflies hints")
+    item = _object(value, "entities", "title spawn exit checkpoints lights pools fireflies hints",
+                   optional="crystals")
 
     def group(key, parse):
         return tuple(
             parse(entry, f"{key}[{index}]")
             for index, entry in enumerate(_array(item[key], key))
         )
+
+    crystals = group("crystals", _crystal) if "crystals" in item else None
+    if crystals is not None and len(crystals) > MAX_CRYSTALS:
+        raise LevelError(f"crystals: expected up to {MAX_CRYSTALS} entries")
 
     return Entities(
         _text(item["title"], "title"),
@@ -314,6 +338,7 @@ def parse_entities(value) -> Entities:
         group("pools", _pool),
         group("fireflies", _fireflies),
         group("hints", _hint),
+        crystals,
     )
 
 

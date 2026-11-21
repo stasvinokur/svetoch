@@ -27,3 +27,17 @@
 .intro-active .zone-color { visibility: hidden; }
 
 .zone-color { font-variant-numeric: tabular-nums; }
+
+.zone-finish button {
+  pointer-events: auto;
+  margin-top: 0.75rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #b78854;
+  border-radius: 0.25rem;
+  background: #1b2c3d;
+  color: #ffdfb3;
+  font: inherit;
+  cursor: pointer;
+}
+
+.zone-finish button:hover { background: #29435a; }

@@ -19,7 +19,8 @@ import seedFragment from "../shaders/rc/seed.frag.glsl?raw";
 import syncFragment from "../shaders/rc/sync.frag.glsl?raw";
 import traceFragment from "../shaders/rc/trace.frag.glsl?raw";
 import { RcDebugViews } from "./rc-debug-views";
-import { ProbeReadback } from "./probe-readback";
+import probeFragment from "../shaders/rc/probe.frag.glsl?raw";
+import { PLAYER_PROBE_PIXELS, playerProbeStart, ProbeReadback } from "./probe-readback";
 import { RcSprites } from "./rc-sprites";
 import { RcResources, type RcProgram, type RcTarget } from "./rc-resources";
 
@@ -62,6 +63,7 @@ export class RcPipeline {
   private readonly lightBuffer;
   private readonly lightData: Float32Array;
   private readonly sync;
+  private readonly probeStrip;
   private previous: RcTarget;
   private current: RcTarget;
   private historyX = 0;
@@ -89,6 +91,7 @@ export class RcPipeline {
     spriteCapacity: number,
     private readonly liquidMaterial?: number,
     readPlayerLight = false,
+    probeCapacity = 0,
   ) {
     this.sceneGraph = new PassGraph(timing ?? undefined);
     this.rcGraph = new PassGraph(timing ?? undefined);
@@ -175,6 +178,13 @@ export class RcPipeline {
       target: resources.buffer(1, 1, gl.NEAREST, gl.RGBA8),
       pixel: new Uint8Array(4),
     };
+    this.probeStrip = probeCapacity ? {
+      target: resources.buffer(PLAYER_PROBE_PIXELS + probeCapacity, 1),
+      program: resources.program("probe_gather", `#define MAX_POINTS ${probeCapacity}\n` + probeFragment, [
+        "uMean", "uDirections0", "uDirections1", "uDirections2", "uGeometry", "uPlayer", "uOrigin", "uPhase",
+        "uSpacing", "uPoints[0]",
+      ]),
+    } : null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.DITHER);
 
@@ -189,19 +199,22 @@ export class RcPipeline {
     this.outputGraph.add(PASS_NAMES[8], this.drawLighting);
     if (this.sprites) this.outputGraph.add(SPRITE_PASS, this.drawSprites);
     this.outputGraph.add(BASE_PASS_NAMES[9], this.drawPost);
-    this.probe = readPlayerLight ? new ProbeReadback(gl, byteFormat) : null;
+    this.probe = readPlayerLight || probeCapacity ? registry.register({
+      create: () => new ProbeReadback(gl, byteFormat, probeCapacity),
+      destroy: (probe) => probe.destroy(),
+    }).current : null;
   }
 
-  destroy(): void {
-    this.probe?.destroy();
-    this.registry.destroy();
-  }
+  destroy(): void { this.registry.destroy(); }
 
   prepareDebugViews(): void {
     this.debugViews ??= new RcDebugViews(this.gl, this.resources);
   }
 
-  resetLightingHistory(): void { this.historyValid = false; }
+  resetLightingHistory(): void {
+    this.historyValid = false;
+    this.probe?.reset();
+  }
 
   render(frame: RenderFrame, benchmarkIndex?: number, debug?: DebugOutput, timeMs?: number): void {
     // Copy a completed readback before queuing the new frame's drawing commands.
@@ -245,7 +258,27 @@ export class RcPipeline {
     const y = (frame.probeY - frame.zoneY - phaseY) / level.spacing;
     this.timing?.begin();
     try {
-      probe.issue(this.current, x, y, frame.probeX, frame.probeY, timeMs);
+      const strip = this.probeStrip;
+      if (!strip) {
+        probe.issue(this.current, x, y, frame.probeX, frame.probeY, timeMs);
+      } else {
+        const gl = this.gl;
+        const u = this.use(strip.program, strip.target);
+        gl.viewport(0, 0, PLAYER_PROBE_PIXELS + frame.probeCount, 1);
+        this.bind(u.uMean, 0, this.current.texture);
+        this.bind(u.uDirections0, 1, this.directions[0]);
+        this.bind(u.uDirections1, 2, this.directions[1]);
+        this.bind(u.uDirections2, 3, this.directions[2]);
+        this.bind(u.uGeometry, 4, this.geometry);
+        gl.uniform2f(u.uPlayer, playerProbeStart(x, this.current.width), playerProbeStart(y, this.current.height));
+        gl.uniform2f(u.uOrigin, frame.zoneX, frame.zoneY);
+        gl.uniform2f(u.uPhase, phaseX, phaseY);
+        gl.uniform1f(u.uSpacing, level.spacing);
+        if (frame.probeCount > 0) gl.uniform3fv(u["uPoints[0]"], frame.probePoints, 0, frame.probeCount * 3);
+        this.draw();
+        probe.issueStrip(strip.target, frame, timeMs);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      }
     } finally {
       this.timing?.end();
     }
