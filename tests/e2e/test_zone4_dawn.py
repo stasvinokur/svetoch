@@ -1,0 +1,109 @@
+import pytest
+from playwright.sync_api import expect
+
+from test_gi_sandbox import gi_page, luminance
+
+
+DAWN = "?zone=zone4&q=potato&fmt=8&skipintro=1"
+
+
+def wait_at_x(page, x):
+    page.wait_for_function("(x) => window.__SVETOCH_ZONE__.playerX >= x", arg=x, timeout=90_000)
+
+
+def test_menu_opens_dawn_and_sunrise_brightens_sky_and_slope(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?zone=zone3&q=potato&fmt=8&skipintro=1")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.evaluate("window.originalCanvas = document.querySelector('canvas')")
+    page.keyboard.press("Escape")
+    menu = page.get_by_role("dialog", name="Меню", exact=True)
+    menu.get_by_role("button", name="IV. Рассвет", exact=True).click()
+    page.wait_for_function("window.__SVETOCH_ZONE__?.id === 'zone4'", timeout=45_000)
+    expect(menu).to_be_hidden()
+    assert page.evaluate("window.originalCanvas === document.querySelector('canvas')")
+
+    page.keyboard.down("KeyD")
+    try:
+        wait_at_x(page, 307)
+    finally:
+        page.keyboard.up("KeyD")
+    now, cx, cy = page.evaluate("""() => {
+        const z = window.__SVETOCH_ZONE__;
+        return [z.elapsed, Math.floor(z.cameraX), Math.floor(z.cameraY)];
+    }""")
+    sky = (370 - cx, 130 - cy, 40, 24)
+    slope = (363 - cx, 336 - cy, 25, 5)
+    sky_before = luminance(page, *sky)
+    slope_before = luminance(page, *slope)
+    page.wait_for_function("(t) => window.__SVETOCH_ZONE__.elapsed >= t + 10", arg=now, timeout=90_000)
+    assert luminance(page, *sky) > sky_before + 12
+    assert luminance(page, *slope) > slope_before + 4
+    assert page.evaluate("window.originalCanvas.getContext('webgl2').getError()") == 0
+    assert errors == []
+
+
+def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}{DAWN}")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.locator("canvas").focus()
+    page.keyboard.down("KeyD")
+    try:
+        for x in (312, 400, 496, 736, 832, 920, 1184, 1280, 1384, 1592):
+            wait_at_x(page, x)
+            page.keyboard.down("Space")
+            try:
+                wait_at_x(page, x + 46)
+            finally:
+                page.keyboard.up("Space")
+        wait_at_x(page, 1704)
+    finally:
+        page.keyboard.up("KeyD")
+
+    credits = page.get_by_role("region", name="Титры", exact=True)
+    expect(credits).to_be_visible()
+    expect(credits.get_by_role("button", name="Пропустить")).to_be_focused()
+    x = page.evaluate("window.__SVETOCH_ZONE__.playerX")
+    page.keyboard.down("KeyA")
+    try:
+        page.wait_for_function("(x) => window.__SVETOCH_ZONE__.playerX < x - 4", arg=x, timeout=45_000)
+    finally:
+        page.keyboard.up("KeyA")
+    page.keyboard.press("F1")
+    expect(page.locator("#xray-timing")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(credits).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(credits).to_be_hidden()
+    thanks = page.get_by_role("region", name="Спасибо за игру", exact=True)
+    expect(thanks.get_by_role("button", name="Начать сначала")).to_be_focused()
+    expect(thanks.get_by_role("button", name="Открыть Рентген (F1)")).to_be_enabled()
+    expect(thanks.get_by_role("button", name="Python-консоль")).to_be_enabled()
+    page.keyboard.press("KeyR")
+    page.wait_for_function("window.__SVETOCH_ZONE__?.id === 'zone1'", timeout=45_000)
+    expect(thanks).to_be_hidden()
+    assert errors == []
+
+
+@pytest.mark.parametrize("zone", ["zone4", "route"])
+def test_dawn_benchmark_reports_the_completed_tour(demo_url, gi_page, zone):
+    page, errors = gi_page
+    query = f"?bench=auto&zone={zone}&seconds=8&skipintro=1&q=potato&fmt=8"
+    page.goto(f"{demo_url}{query}")
+    page.wait_for_function("window.__SVETOCH_BENCH__ !== undefined", timeout=90_000)
+    report = page.evaluate("window.__SVETOCH_BENCH__")
+    assert report["mode"] == "auto"
+    assert report["durationSeconds"] == 8
+    assert report["scene"]["id"] == "zone4"
+    tour = report["tour"]
+    assert tour["zone"] == zone
+    assert tour["progress"] == 1
+    assert tour["emitters"]["max"] >= tour["emitters"]["p50"]
+    if zone == "route":
+        assert [segment["id"] for segment in tour["zones"]] == ["zone1", "zone2", "zone3", "zone4"]
+        assert sum(segment["fraction"] for segment in tour["zones"]) == pytest.approx(1)
+        assert all(segment["emitters"]["max"] >= segment["emitters"]["p50"] for segment in tour["zones"])
+        assert tour["loading"]["count"] == 3
+        assert tour["loading"]["excludedMs"] > 0
+    assert errors == []

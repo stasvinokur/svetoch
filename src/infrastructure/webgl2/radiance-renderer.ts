@@ -24,6 +24,7 @@ export interface RadianceScene {
   readonly liquidMaterial?: number;
   readonly readPlayerLight?: boolean;
   readonly probeCapacity?: number;
+  readonly openAir?: number;
 }
 
 interface ScenePipeline {
@@ -64,7 +65,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     this.timer = context.resources.register({
       create: () => new GpuPassTimer(context.gl, context.capabilities.timerQuery, metrics,
         BASE_PASS_NAMES.length + Number(!!this.scene.spriteCapacity)
-          + Number(!!(this.scene.readPlayerLight || this.scene.probeCapacity))),
+          + Number(!!(this.scene.spriteCapacity || this.scene.readPlayerLight || this.scene.probeCapacity))),
       destroy: (timer) => timer.destroy(),
     });
     try {
@@ -323,7 +324,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     const gl = this.context.gl;
     try {
       const pipeline = new RcPipeline(gl, resources, shared, preset, config, byte, this.timer.current,
-        scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity);
+        scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity, scene.openAir);
       if (this.debugView) pipeline.prepareDebugViews();
       this.applyLightingOptions(pipeline);
       const error = gl.getError();

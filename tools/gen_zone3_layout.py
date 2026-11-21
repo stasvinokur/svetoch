@@ -47,7 +47,7 @@ def generate(ids: dict[str, int]) -> Raster:
         inset = (right - left - 2) // 2
         fill(left + inset, 45, right - inset, 46, stone)
 
-    # Anchor bracket, stepped stone ribs, and the handle beside the forge.
+    # Anchor bracket, stepped stone ribs, and the base of the moving lever.
     fill(159, 20, 162, 22, iron)
     fill(160, 22, 161, 23, iron)
     fill(168, 18, 171, 24, stone)
@@ -55,8 +55,6 @@ def generate(ids: dict[str, int]) -> Raster:
     fill(224, 30, 227, 35, stone)
     fill(236, 26, 239, 31, stone)
     fill(275, 41, 278, 42, iron)
-    fill(276, 39, 277, 41, iron)
-    fill(277, 38, 278, 39, iron)
     return Raster(WIDTH, HEIGHT, bytes(cells))
 
 

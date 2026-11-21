@@ -3,8 +3,12 @@ import { InputAction, type InputState } from "@app/dto/input-state";
 import { RenderFrame } from "@app/dto/render-frame";
 import { nextPlayableZone, parsePlayableZone, ZoneNavigation } from "@app/game/zone-navigation";
 import { ZoneScene } from "@app/game/zone-scene";
+import { ForgeScene } from "@app/game/forge-scene";
 import type { InputSource } from "@app/ports/input-source";
 import { FIXED_STEP_SECONDS as dt } from "@domain/engine/sim/fixed-step";
+import { LEVER_ACTIVE_SECONDS } from "@domain/game/forge-lever";
+import { LAVA_CRUST_ID, LAVA_WAVE_HEIGHT } from "@domain/game/lava";
+import { Player } from "@domain/game/player";
 import { SPARK_LIMIT } from "@domain/game/sparks";
 import { touchesLava } from "@domain/game/zone-progress";
 import { BenchmarkRun } from "@infra/browser/benchmark-run";
@@ -89,6 +93,47 @@ test("a fall into the baked river returns to the last reached shore", async () =
   expect(scene.player.y).toBe(shore.y);
 });
 
+test("hot metal on the hammer leaves the route clear", async () => {
+  const zone = await loadBaked();
+  const forge = ForgeScene.create(zone)!;
+  forge.stepTerrain(0, 1040);
+  const { x, y, length } = forgeManifest.pendulums[0];
+  const rimY = y + length + 6;
+  expect(zone.world.pixels[rimY * zone.world.width + x]).toBe(LAVA_CRUST_ID);
+  const player = new Player(config, { x, y: rimY }, zone.terrain, zone.liquid);
+  expect(forge.touchesLava(player)).toBe(false);
+});
+
+test("touching crust alone respawns the player without a solid collision", async () => {
+  const zone = await loadBaked();
+  const scene = new ZoneScene(zone, config, null, 0);
+  const { x, y } = zone.definition.spawn;
+  zone.world.fillRect(x - 2, y - 5, 4, 4, LAVA_CRUST_ID);
+  expect(scene.player.blocked(scene.player.x, scene.player.y)).toBe(false);
+  expect(touchesLava(scene.player, zone.terrain, zone.lava!)).toBe(false);
+  scene.simulate(dt);
+  expect(scene.progress.respawns).toBe(1);
+});
+
+test("E switches the iron lever and lights its indicator for 1.5 seconds", async () => {
+  const input = new GhostInput();
+  const zone = await loadBaked();
+  const scene = new ZoneScene(zone, config, input, 0);
+  const { x, y } = forgeManifest.levers[0];
+  const pixel = (dx: number, dy: number) => zone.world.pixels[(y + dy) * zone.world.width + x + dx];
+  const state = () => [pixel(-10, 0), pixel(10, 0), pixel(8, 15), pixel(0, 20)];
+  scene.player.reset({ x: x - 3, y: y + 26 });
+  expect(state()).toEqual([zone.iron, 0, 0, zone.iron]);
+  input.pressed = InputAction.interact;
+  scene.simulate(dt);
+  expect(state()).toEqual([0, zone.iron, LAVA_CRUST_ID, zone.iron]);
+  for (let i = 1; i < LEVER_ACTIVE_SECONDS / dt; i++) scene.simulate(dt);
+  expect(state()).toEqual([0, zone.iron, LAVA_CRUST_ID, zone.iron]);
+  scene.simulate(dt);
+  scene.simulate(dt);
+  expect(state()).toEqual([zone.iron, 0, 0, zone.iron]);
+});
+
 test("the eight-second tour follows the route, throws flares, and puts 48 sparks in the GI frame", async () => {
   const zone = await loadBaked();
   const scene = new ZoneScene(zone, config, null, 0, 8);
@@ -102,6 +147,9 @@ test("the eight-second tour follows the route, throws flares, and puts 48 sparks
     run.recordFrame(0, frame.emitterCount);
     expect(scene.player.blocked(scene.player.x, scene.player.y), `tour tick ${tick}`).toBe(false);
     expect(touchesLava(scene.player, zone.terrain, zone.lava!), `tour tick ${tick}`).toBe(false);
+    if (scene.player.y >= forgeManifest.pools[0].y - LAVA_WAVE_HEIGHT - 1) {
+      expect(touchesLava(scene.player, zone.terrain, LAVA_CRUST_ID), `tour tick ${tick}`).toBe(false);
+    }
     expect(frame.droppedEmitters).toBe(0);
     const sparks = frame.emitterVisibleDisk.subarray(0, frame.emitterCount).reduce((sum, flag) => sum + flag, 0);
     peakSparks = Math.max(peakSparks, sparks);
@@ -132,6 +180,6 @@ test("Next from a completed grotto loads a fresh playable forge", async () => {
   expect(scene.world).toBe(forge.world);
   expect(scene.player.x).toBe(forge.definition.spawn.x);
   expect(scene.progress.finished).toBe(false);
-  expect(nextPlayableZone(scene.zone.definition.id)).toBeUndefined();
+  expect(nextPlayableZone(scene.zone.definition.id)).toBe("zone4");
   expect(parsePlayableZone("zone3")).toBe("zone3");
 });

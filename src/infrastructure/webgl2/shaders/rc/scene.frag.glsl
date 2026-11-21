@@ -2,6 +2,9 @@ uniform sampler2D uWorld;
 uniform sampler2D uPalette;
 uniform ivec2 uZoneOrigin;
 uniform int uOutside;
+#ifdef OUTDOOR_SKY
+uniform int uOpenAir;
+#endif
 #ifdef CAVE_MATERIALS
 uniform int uLiquid;
 uniform float uTime;
@@ -11,6 +14,10 @@ layout(location = 1) out vec4 oGeometry;
 layout(location = 2) out vec4 oEmission;
 
 int materialAt(ivec2 p) {
+#ifdef OUTDOOR_SKY
+  ivec2 size = textureSize(uWorld, 0);
+  if (p.x >= 0 && p.y < size.y && (p.y < 0 || p.x >= size.x)) return uOpenAir;
+#endif
   if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, textureSize(uWorld, 0)))) return uOutside;
   return int(round(texelFetch(uWorld, p, 0).r * 255.0));
 }
@@ -74,6 +81,11 @@ void main() {
   float shade = 0.88 + 0.12 * grain;
 #endif
   oAlbedo = vec4(material.rgb * shade, material.a);
-  oGeometry = vec4((128.0 + 127.0 * normal) / 255.0, 0.0, emission.a);
+  float backdrop = 0.0;
+#ifdef OUTDOOR_SKY
+  // B in [0.5, 1] is reserved for emitter disks.
+  if (id == uOpenAir) backdrop = 0.25;
+#endif
+  oGeometry = vec4((128.0 + 127.0 * normal) / 255.0, backdrop, emission.a);
   oEmission = vec4(encodeRadiance(emission.rgb), 1.0);
 }

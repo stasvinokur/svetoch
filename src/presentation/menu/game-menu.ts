@@ -1,4 +1,4 @@
-import type { PlayableZone } from "@app/game/zone-navigation";
+import { PLAYABLE_ZONES, ZONE_TITLES, type PlayableZone } from "@app/game/zone-navigation";
 import type { DemoScreen } from "../demo-screen";
 import "./menu.css";
 
@@ -47,14 +47,7 @@ export class GameMenu {
     actions.append(this.resume, button("Заново", restart));
 
     const zones = group("Выбор зоны");
-    zones.append(button("I. Пещера", () => chooseZone("zone1")),
-      button("II. Кристальный грот", () => chooseZone("zone2")),
-      button("III. Лавовая кузня", () => chooseZone("zone3")));
-    const unavailable = document.createElement("button");
-    unavailable.type = "button";
-    unavailable.disabled = true;
-    unavailable.textContent = "IV. Рассвет · скоро";
-    zones.append(unavailable);
+    for (const id of PLAYABLE_ZONES) zones.append(button(ZONE_TITLES[id], () => chooseZone(id)));
 
     const sound = group("Громкость");
     this.volume.type = "range";

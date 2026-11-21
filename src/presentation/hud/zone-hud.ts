@@ -1,4 +1,4 @@
-import { nextPlayableZone, type PlayableZone } from "@app/game/zone-navigation";
+import { nextPlayableZone, ZONE_TITLES, type PlayableZone } from "@app/game/zone-navigation";
 import "./hud.css";
 
 const COLOR_NAMES = ["Оранжевый", "Циан", "Красный", "Фиолетовый"];
@@ -9,7 +9,6 @@ export class ZoneHud {
   private readonly finish = document.createElement("section");
   private readonly duration = document.createElement("p");
   private readonly next = document.createElement("button");
-  private readonly upcoming = document.createElement("p");
   private previousColor = -1;
   private nextZone: PlayableZone | undefined;
 
@@ -24,8 +23,7 @@ export class ZoneHud {
     heading.textContent = "Зона пройдена";
     this.next.type = "button";
     this.next.addEventListener("click", () => { if (this.nextZone) goNext(this.nextZone); });
-    this.upcoming.textContent = "IV — скоро";
-    this.finish.append(heading, this.duration, this.next, this.upcoming);
+    this.finish.append(heading, this.duration, this.next);
     stage.append(this.finish);
     parent.prepend(this.color, this.panel);
     this.update(0, false, 0);
@@ -34,9 +32,7 @@ export class ZoneHud {
   setZone(id: string): void {
     this.nextZone = nextPlayableZone(id);
     this.next.hidden = this.nextZone === undefined;
-    this.next.textContent = this.nextZone === "zone3" ? "Дальше → III. Лавовая кузня"
-      : "Дальше → II. Кристальный грот";
-    this.upcoming.hidden = id !== "zone3";
+    this.next.textContent = this.nextZone ? `Дальше → ${ZONE_TITLES[this.nextZone]}` : "";
   }
 
   addSeparators(): void {

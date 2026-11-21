@@ -29,6 +29,7 @@ export interface LoadedZone {
   readonly liquid: number;
   readonly lava?: number;
   readonly iron?: number;
+  readonly openAir?: number;
 }
 
 function invalid(field: string): never {
@@ -186,6 +187,9 @@ export class LoadZone {
     }
 
     const stone = this.palette.find((entry) => entry.name === "stone")?.id;
+    const openAir = definition.id === "zone4"
+      ? this.palette.find((entry) => entry.name === "open_air")?.id : undefined;
+    if (definition.id === "zone4" && openAir === undefined) invalid("open_air");
     const liquid = this.palette.find((entry) => entry.name === "glowing_liquid")?.id;
     const lava = this.palette.find((entry) => entry.name === "lava")?.id;
     const iron = this.palette.find((entry) => entry.name === "iron" && entry.occluder && !entry.solid)?.id;
@@ -207,6 +211,6 @@ export class LoadZone {
     for (let i = 0; i < materials.length; i++) materials[i] ??= materials[stone];
     const world = new PixelWorld(width, height);
     world.pixels.set(assets.pixels);
-    return { definition, world, terrain: new Terrain(world, materials), materials, stone, liquid, lava, iron };
+    return { definition, world, terrain: new Terrain(world, materials), materials, stone, liquid, lava, iron, openAir };
   }
 }

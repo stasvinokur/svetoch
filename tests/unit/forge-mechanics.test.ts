@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { PixelWorld } from "@domain/engine/world/pixel-world";
-import { LAVA_WAVE_HEIGHT, LavaSurface, lavaSurfaceOffset } from "@domain/game/lava";
+import { LAVA_CRUST_ID, LAVA_TEXTURE_DEPTH, LAVA_WAVE_HEIGHT, LavaSurface, lavaHasCrust, lavaSurfaceOffset } from "@domain/game/lava";
 import { Pendulums } from "@domain/game/pendulum";
 import { Player } from "@domain/game/player";
 import { Sparks, SPARK_LIMIT, SPARK_RADIUS } from "@domain/game/sparks";
@@ -40,22 +40,66 @@ test("lava waves repeat at the same time and only repaint the narrow surface str
   expect(world.dirty?.right).toBeLessThanOrEqual(pool.x + pool.width);
 });
 
+test("lava plates drift between bright veins and leave the darker depth outside the animated strip", () => {
+  const lava = 5;
+  const world = new PixelWorld(320, 60);
+  const pool = { x: 8, y: 20, width: 304, height: 32 };
+  world.fillRect(pool.x, pool.y, pool.width, pool.height, lava);
+  const surface = new LavaSurface(pool, lava, LAVA_CRUST_ID);
+  surface.seedDepth(world);
+  surface.step(world, 0, 0, world.width);
+  const first = world.pixels.slice();
+  world.clearDirty();
+  surface.step(world, 0.8, 20, 270);
+  const second = world.pixels.slice();
+  const dirty = world.dirty!;
+  expect(dirty.left).toBeGreaterThanOrEqual(20);
+  expect(dirty.right).toBeLessThanOrEqual(270);
+  expect(dirty.top).toBeGreaterThanOrEqual(pool.y - LAVA_WAVE_HEIGHT);
+  expect(dirty.bottom).toBeLessThanOrEqual(pool.y + LAVA_TEXTURE_DEPTH);
+  expect(second).not.toEqual(first);
+  surface.step(world, 0, 0, world.width);
+  expect(world.pixels).toEqual(first);
+
+  const crustShare = (start: number, end: number) => {
+    let crust = 0;
+    for (let depth = start; depth < end; depth++) {
+      for (let x = 32; x < 288; x++) {
+        const first = lavaHasCrust(x, depth, 0.8);
+        expect(first).toBe(lavaHasCrust(x, depth, 0.8));
+        crust += Number(first);
+      }
+    }
+    return crust / (256 * (end - start));
+  };
+  expect(crustShare(0, 12)).toBeGreaterThan(0.55);
+  expect(crustShare(0, 12)).toBeLessThan(0.78);
+  expect(crustShare(20, 32)).toBeGreaterThan(0.9);
+  expect(crustShare(20, 32)).toBeLessThan(0.99);
+});
+
 test("hammer restores the materials behind its previous position and preserves solid pixels", () => {
   const world = new PixelWorld(144, 112);
   const blank = { r: 0, g: 0, b: 0 };
   const air = { albedo: blank, emissive: blank, solid: false, occluder: false, bounce: 0 };
-  const materials = [air, { ...air, solid: true }, air, { ...air, occluder: true }];
+  const materials = [air, { ...air, solid: true }, air, { ...air, occluder: true },
+    { ...air, occluder: true, emissive: { r: 0.45, g: 0.04, b: 0.02 } }];
   const motion = new Pendulums([{ x: 65, y: 12, length: 64, amplitude: 50, period: 4 }],
-    world, materials, 3, -1);
+    world, materials, 3, -1, 4);
   world.fillRect(62, 76, 1, 1, 1);
   world.fillRect(65, 76, 1, 1, 2);
+  world.fillRect(65, 82, 1, 1, 2);
   const background = world.pixels.slice();
   motion.step(0, 0, world.width);
 
   expect(world.pixels[76 * world.width + 65]).toBe(3);
+  const rim = 82 * world.width + 65;
+  expect(materials[world.pixels[rim]].emissive.r).toBeGreaterThan(0);
+  expect(world.pixels[36 * world.width + 65]).toBe(3);
   expect(world.pixels[76 * world.width + 62]).toBe(1);
   motion.step(1, 0, world.width);
   expect(world.pixels[76 * world.width + 65]).toBe(2);
+  expect(world.pixels[rim]).toBe(2);
   expect(world.pixels[53 * world.width + 114]).toBe(3);
 
   motion.step(1, 150, 200);

@@ -2,6 +2,7 @@ import type { RenderFrame } from "@app/dto/render-frame";
 import { PercentileWindow } from "@app/engine/percentile-window";
 import { QUALITY_STEPS, type QualityStep } from "@app/engine/quality-policy";
 import type { RefreshInterval } from "@app/engine/refresh-interval";
+import type { RouteTourSegment } from "@app/game/route-tour";
 import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 
 const WARMUP_MS = 3000;
@@ -23,6 +24,12 @@ export class BenchmarkRun {
   private readonly frameIntervals = new PercentileWindow(SAMPLE_CAPACITY);
   private readonly cpuTimes = new PercentileWindow(SAMPLE_CAPACITY);
   private readonly emitterCounts: PercentileWindow | null;
+  private readonly zoneEmitters?: { samples: PercentileWindow; max: number }[];
+  private zoneIndex = 0;
+  private segmentStartMs = 0;
+  private segmentEndMs: number;
+  private loadingSince = NaN;
+  private excludedLoadingMs = 0;
   private readonly warmupMs: number;
   private maxChargedCrystals = 0;
   private maxEmitters = 0;
@@ -35,8 +42,11 @@ export class BenchmarkRun {
   private readonly changes: { atMs: number; preset: LightingPreset; step: QualityStep }[] = [];
   started = false;
 
-  constructor(readonly seconds: number, private readonly scene: BenchmarkScene, trackEmitters = false) {
+  constructor(readonly seconds: number, private scene: BenchmarkScene, trackEmitters = false,
+              private readonly route?: readonly RouteTourSegment[]) {
     this.emitterCounts = trackEmitters ? new PercentileWindow(SAMPLE_CAPACITY) : null;
+    this.zoneEmitters = route?.map(() => ({ samples: new PercentileWindow(SAMPLE_CAPACITY), max: 0 }));
+    this.segmentEndMs = (route?.[0]?.seconds ?? seconds) * 1000;
     this.warmupMs = Math.min(WARMUP_MS, (seconds - 1) * 1000);
   }
 
@@ -47,15 +57,40 @@ export class BenchmarkRun {
 
   get completed(): boolean { return this.elapsed >= this.seconds * 1000; }
 
+  get nextSegment(): RouteTourSegment | undefined {
+    if (this.elapsed >= this.segmentEndMs) return this.route?.[this.zoneIndex + 1];
+  }
+
+  switchZone(scene: BenchmarkScene): void {
+    const next = this.nextSegment;
+    if (!next) return;
+    this.loadingSince = this.previousTime;
+    this.resetFrameTime();
+    this.scene = scene;
+    this.zoneIndex++;
+    this.segmentStartMs = this.segmentEndMs;
+    this.segmentEndMs = this.zoneIndex === this.route!.length - 1 ? this.seconds * 1000
+      : this.segmentStartMs + next.seconds * 1000;
+  }
+
   resetFrameTime(): void { this.previousTime = NaN; }
 
   /** Returns true at the first frame eligible for measurement. */
   buildFrame(frame: RenderFrame, time: number): boolean {
     this.previousElapsed = this.elapsed;
     this.frameMs = time - this.previousTime;
-    if (this.started && this.frameMs > 0) this.elapsed += this.frameMs;
+    if (this.started && this.frameMs > 0) {
+      this.elapsed += this.frameMs;
+      if (this.route && this.zoneIndex < this.route.length - 1) {
+        this.elapsed = Math.min(this.elapsed, this.segmentEndMs);
+      }
+    }
+    if (Number.isFinite(this.loadingSince)) {
+      this.excludedLoadingMs += time - this.loadingSince;
+      this.loadingSince = NaN;
+    }
     this.previousTime = this.started ? time : NaN;
-    this.scene.seekBenchmarkCamera(Math.min(this.elapsed, this.seconds * 1000));
+    this.scene.seekBenchmarkCamera(Math.min(this.elapsed, this.segmentEndMs) - this.segmentStartMs);
     this.scene.buildFrame(frame, 1);
     return this.previousElapsed < this.warmupMs && this.elapsed >= this.warmupMs && !this.completed;
   }
@@ -66,6 +101,11 @@ export class BenchmarkRun {
     if (this.emitterCounts) {
       this.emitterCounts.push(emitters, this.elapsed);
       this.maxEmitters = Math.max(this.maxEmitters, emitters);
+    }
+    const zone = this.zoneEmitters?.[this.zoneIndex];
+    if (zone) {
+      zone.samples.push(emitters, this.elapsed);
+      zone.max = Math.max(zone.max, emitters);
     }
     if (this.previousElapsed < this.warmupMs || this.previousElapsed >= this.seconds * 1000 || !(this.frameMs > 0)) return;
     this.measuredMs += this.frameMs;
@@ -79,9 +119,16 @@ export class BenchmarkRun {
 
   summarizeTour(zone: string, progress: number) {
     return {
-      zone, progress,
+      zone: this.route ? "route" : zone, progress,
       emitters: { p50: this.emitterCounts?.percentile(0.5) ?? null, max: this.maxEmitters },
-      ...(zone === "zone2" ? { chargedCrystals: { max: this.maxChargedCrystals } } : {}),
+      ...(zone === "zone2" || this.route ? { chargedCrystals: { max: this.maxChargedCrystals } } : {}),
+      ...(this.route ? {
+        zones: this.route.map(({ zone, fraction }, index) => ({
+          id: zone.definition.id, fraction,
+          emitters: { p50: this.zoneEmitters![index].samples.percentile(0.5), max: this.zoneEmitters![index].max },
+        })),
+        loading: { count: this.zoneIndex, excludedMs: this.excludedLoadingMs },
+      } : {}),
     };
   }
 

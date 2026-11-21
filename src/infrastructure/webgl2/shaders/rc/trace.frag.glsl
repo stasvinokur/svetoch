@@ -7,7 +7,6 @@ uniform bool uBounce;
 uniform vec2 uHistoryOffset;
 uniform vec2 uHistoryPhase;
 out vec4 oRay;
-uniform vec3 uSky;
 
 vec4 sampleHit(vec2 p, ivec2 texel, vec2 direction) {
   vec4 material = texelFetch(uAlbedo, texel, 0);
@@ -33,6 +32,6 @@ void main() {
   vec2 endpoint = marchRay(origin, direction);
   vec2 p = origin + endpoint.x * direction;
   vec4 result = endpoint.y == 1.0 ? sampleHit(p, ivec2(p), direction)
-    : endpoint.y == 2.0 ? vec4(uSky, 0.0) : vec4(0.0, 0.0, 0.0, 1.0);
+    : endpoint.y == 2.0 ? vec4(skyRadiance(direction), 0.0) : vec4(0.0, 0.0, 0.0, 1.0);
   oRay = vec4(encodeRadiance(result.rgb), result.a);
 }

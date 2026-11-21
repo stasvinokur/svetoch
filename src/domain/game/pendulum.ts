@@ -1,4 +1,5 @@
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
+import { ForgeRaster } from "./forge-raster";
 import type { ZoneMaterial, ZonePoint } from "./zone";
 
 const CHAIN_RADIUS = 4;
@@ -20,32 +21,20 @@ export function pendulumAngle(pendulum: Pendulum, time: number): number {
 
 /** Saves the actual background under the chain and hammer, including non-solid materials. */
 class PendulumRaster {
-  private readonly offsets: Uint32Array;
-  private readonly background: Uint8Array;
+  readonly pixels: ForgeRaster;
   readonly extent: number;
-  private count = 0;
   angle = Infinity;
 
   constructor(readonly entity: Pendulum) {
     // Expand both rectangles by one pixel on each side to bound their rasterized areas.
     const capacity = Math.ceil((2 * CHAIN_RADIUS + 2) * (entity.length + CHAIN_RADIUS + 2)
       + (2 * HEAD_WIDTH + 2) * (2 * END_HEIGHT + 2));
-    this.offsets = new Uint32Array(capacity);
-    this.background = new Uint8Array(capacity);
+    this.pixels = new ForgeRaster(capacity);
     this.extent = Math.ceil(entity.length * Math.sin(entity.amplitude * Math.PI / 180)) + HEAD_RADIUS + 1;
   }
 
-  restore(world: PixelWorld, iron: number): void {
-    while (this.count > 0) {
-      const i = --this.count;
-      const offset = this.offsets[i];
-      if (world.pixels[offset] === iron) {
-        world.fillRect(offset % world.width, Math.floor(offset / world.width), 1, 1, this.background[i]);
-      }
-    }
-  }
-
-  paint(world: PixelWorld, materials: readonly ZoneMaterial[], iron: number, lava: number, angle: number): void {
+  paint(world: PixelWorld, materials: readonly ZoneMaterial[], iron: number, lava: number, hot: number,
+        angle: number): void {
     const { x, y, length } = this.entity;
     const sin = Math.sin(angle), cos = Math.cos(angle);
     const headX = x + sin * length, headY = y + cos * length;
@@ -63,14 +52,14 @@ class PendulumRaster {
         const fromHead = Math.abs(along - length);
         const chain = along >= -CHAIN_RADIUS && along <= length
           && side <= ((along + CHAIN_RADIUS) % 10 < 6 ? CHAIN_RADIUS : 2);
-        const hammer = side <= HEAD_WIDTH && fromHead <= (side > HEAD_WIDTH - END_WIDTH ? END_HEIGHT : HEAD_HEIGHT);
+        const end = side > HEAD_WIDTH - END_WIDTH;
+        const hammer = side <= HEAD_WIDTH && fromHead <= (end ? END_HEIGHT : HEAD_HEIGHT);
         if (!chain && !hammer) continue;
         const offset = py * world.width + px;
         const id = world.pixels[offset];
-        if (id === iron || id === lava || materials[id].solid) continue;
-        this.offsets[this.count] = offset;
-        this.background[this.count++] = id;
-        world.fillRect(px, py, 1, 1, iron);
+        if (id === iron || id === lava || id === hot || materials[id].solid) continue;
+        const rim = hammer && (end || fromHead > HEAD_HEIGHT - 4);
+        this.pixels.paint(world, px, py, rim && hot >= 0 ? hot : iron);
       }
     }
   }
@@ -81,12 +70,13 @@ export class Pendulums {
 
   constructor(
     entities: readonly Pendulum[], private readonly world: PixelWorld, private readonly materials: readonly ZoneMaterial[],
-    private readonly iron: number, private readonly lava: number,
+    private readonly iron: number, private readonly lava: number, private readonly hot = -1,
   ) {
     this.rasters = entities.map((entity) => new PendulumRaster(entity));
   }
 
   step(time: number, left: number, right: number): void {
+    if (this.iron < 0) return;
     let changed = false;
     for (let i = 0; i < this.rasters.length; i++) {
       const raster = this.rasters[i];
@@ -94,13 +84,20 @@ export class Pendulums {
     }
     if (!changed) return;
     // Restore in reverse draw order so overlapping hammers keep their original background.
-    for (let i = this.rasters.length - 1; i >= 0; i--) this.rasters[i].restore(this.world, this.iron);
+    for (let i = this.rasters.length - 1; i >= 0; i--) this.rasters[i].pixels.restore(this.world);
     for (let i = 0; i < this.rasters.length; i++) {
       const raster = this.rasters[i];
       const angle = this.visibleAngle(raster, time, left, right);
       raster.angle = angle;
-      if (Number.isFinite(angle)) raster.paint(this.world, this.materials, this.iron, this.lava, angle);
+      if (Number.isFinite(angle)) raster.paint(this.world, this.materials, this.iron, this.lava, this.hot, angle);
     }
+  }
+
+  hasHotPixel(offset: number): boolean {
+    for (let i = 0; i < this.rasters.length; i++) {
+      if (this.rasters[i].pixels.has(offset, this.hot)) return true;
+    }
+    return false;
   }
 
   private visibleAngle(raster: PendulumRaster, time: number, left: number, right: number): number {

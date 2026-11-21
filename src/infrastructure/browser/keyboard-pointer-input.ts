@@ -20,12 +20,13 @@ export class KeyboardPointerInput implements InputSource {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly isBlocked: () => boolean = () => false,
+    private readonly isOverlayFocused?: (target: EventTarget | null) => boolean,
   ) {
     const options = { signal: this.listeners.signal };
     window.addEventListener("keydown", this.onKeyDown, options);
     window.addEventListener("keyup", this.onKeyUp, options);
     window.addEventListener("blur", this.clearActions, options);
-    canvas.addEventListener("blur", this.clearActions, options);
+    canvas.addEventListener("blur", this.onCanvasBlur, options);
     document.addEventListener("visibilitychange", this.onVisibilityChange, options);
     canvas.addEventListener("wheel", this.onWheel, { ...options, passive: false });
     canvas.addEventListener("pointerdown", this.onPointerDown, options);
@@ -62,8 +63,10 @@ export class KeyboardPointerInput implements InputSource {
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const gameFocused = document.activeElement === this.canvas && document.hasFocus();
     const blocked = this.isBlocked();
-    if (shouldPreventDefault(event.code, gameFocused, blocked)) event.preventDefault();
-    if (!gameFocused || blocked) return;
+    const overlayControls = document.hasFocus() && this.isOverlayFocused?.(document.activeElement)
+      && event.code !== "Space" && event.code !== "Tab";
+    if (shouldPreventDefault(event.code, gameFocused || !!overlayControls, blocked)) event.preventDefault();
+    if ((!gameFocused && !overlayControls) || blocked) return;
 
     const action = actionForCode(event.code);
     if (action === undefined) return;
@@ -79,6 +82,10 @@ export class KeyboardPointerInput implements InputSource {
     for (const code of this.heldCodes) {
       this.keyboardActions |= actionForCode(code) ?? 0;
     }
+  };
+
+  private readonly onCanvasBlur = (event: FocusEvent): void => {
+    if (!this.isOverlayFocused?.(event.relatedTarget)) this.clearActions();
   };
 
   private readonly clearActions = (): void => {

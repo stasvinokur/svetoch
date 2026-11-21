@@ -86,5 +86,60 @@
     "solid": false,
     "bounce": 0.28,
     "edge_noise": {"strength": 0, "scale": 1}
+  },
+  {
+    "id": 8,
+    "name": "lava_crust",
+    "layout_color": "#873934",
+    "albedo": "#643b3a",
+    "emissive": {"color": "#f45236", "strength": 0.45},
+    "occluder": true,
+    "solid": false,
+    "bounce": 0.4,
+    "edge_noise": {"strength": 0.6, "scale": 3}
+  },
+  {
+    "id": 9,
+    "name": "open_air",
+    "layout_color": "#617da5",
+    "albedo": "#77899f",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": false,
+    "solid": false,
+    "bounce": 0,
+    "edge_noise": {"strength": 0, "scale": 3}
+  },
+  {
+    "id": 10,
+    "name": "grass",
+    "layout_color": "#647848",
+    "albedo": "#a9ad65",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": true,
+    "solid": true,
+    "bounce": 0.59,
+    "edge_noise": {"strength": 0.9, "scale": 3}
+  },
+  {
+    "id": 11,
+    "name": "wood",
+    "layout_color": "#473643",
+    "albedo": "#806451",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": true,
+    "solid": false,
+    "bounce": 0.35,
+    "edge_noise": {"strength": 0, "scale": 3}
+  },
+  {
+    "id": 12,
+    "name": "needles",
+    "layout_color": "#223d3b",
+    "albedo": "#43644e",
+    "emissive": {"color": "#000000", "strength": 0},
+    "occluder": true,
+    "solid": false,
+    "bounce": 0.41,
+    "edge_noise": {"strength": 0, "scale": 3}
   }
 ]

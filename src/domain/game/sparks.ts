@@ -15,7 +15,7 @@ export class Sparks {
   readonly remaining = new Float32Array(SPARK_LIMIT);
   count = 0;
 
-  constructor(private readonly terrain: Terrain) {}
+  constructor(private readonly terrain: Terrain, private readonly onBurst?: (origin: ZonePoint) => void) {}
 
   burst(origin: ZonePoint): boolean {
     if (this.count === SPARK_LIMIT) return false;
@@ -28,6 +28,7 @@ export class Sparks {
       this.remaining[i] = 1.15 + (i % 11) * 0.075;
       this.count++;
     }
+    this.onBurst?.(origin);
     return true;
   }
 

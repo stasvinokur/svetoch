@@ -1,13 +1,22 @@
 import type { LoadedZone } from "./load-zone";
 
-export type PlayableZone = "zone1" | "zone2" | "zone3";
+export const PLAYABLE_ZONES = ["zone1", "zone2", "zone3", "zone4"] as const;
+export type PlayableZone = typeof PLAYABLE_ZONES[number];
+
+export const ZONE_TITLES: Readonly<Record<PlayableZone, string>> = {
+  zone1: "I. Пещера",
+  zone2: "II. Кристальный грот",
+  zone3: "III. Лавовая кузня",
+  zone4: "IV. Рассвет",
+};
 
 export function parsePlayableZone(id: string | null): PlayableZone {
-  return id === "zone2" || id === "zone3" ? id : "zone1";
+  return PLAYABLE_ZONES.find((zone) => zone === id) ?? "zone1";
 }
 
 export function nextPlayableZone(id: string): PlayableZone | undefined {
-  return id === "zone1" ? "zone2" : id === "zone2" ? "zone3" : undefined;
+  const index = PLAYABLE_ZONES.findIndex((zone) => zone === id);
+  return index < 0 ? undefined : PLAYABLE_ZONES[index + 1];
 }
 
 /** Commit only the latest selection after its assets have loaded. */

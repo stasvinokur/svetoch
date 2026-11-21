@@ -10,9 +10,45 @@ uniform float uSpacing;
 uniform vec2 uProbePhase;
 out vec4 oColor;
 
+#ifdef OUTDOOR_SKY
+uniform vec3 uSkyView; // lighting origin XY and integer camera X
+
+float ridge(float x) {
+  return abs(fract(x) - 0.5) * 2.0;
+}
+
+vec3 skyBackdrop(vec2 world) {
+  if (!uDirectionalSky) return uSky;
+  vec2 p = floor(world);
+  const float horizon = 324.0;
+  float cameraX = uSkyView.z;
+  float elevation = clamp((horizon - p.y) / 300.0, 0.0, 1.0);
+  vec3 color = mix(uSky, uZenith, elevation);
+  vec2 delta = vec2(p.x - cameraX - 0.77 * VIEW.x, p.y - horizon - 270.0 * uSunDirection.y / uSunDirection.x);
+  float radius2 = dot(delta, delta);
+  color += uSunRadiance * ((1.0 - smoothstep(42.0, 68.0, radius2))
+           + 0.035 * (1.0 - smoothstep(0.0, 4900.0, radius2)));
+
+  // Two distant ridges with parallax, clipped by the foreground material map.
+  float farX = p.x - 0.72 * cameraX;
+  float edge = 311.0 - 35.0 * ridge(farX / 337.0) - 13.0 * ridge(farX / 121.0 + 0.37);
+  if (p.y > edge) color = mix(uSky * 0.27, uZenith, 0.44);
+  float nearX = p.x - 0.53 * cameraX;
+  edge = 358.0 - 52.0 * ridge(nearX / 417.0 + 0.41) - 18.0 * ridge(nearX / 164.0);
+  if (p.y > edge) color = mix(uSky * 0.13, uZenith, 0.23);
+  return color;
+}
+#endif
+
 void main() {
   ivec2 texel = ivec2(gl_FragCoord.xy);
   vec4 geometry = texelFetch(uGeometry, texel, 0);
+#ifdef OUTDOOR_SKY
+  if (geometry.b > 0.2 && geometry.b < 0.3) {
+    oColor = vec4(encodeRadiance(skyBackdrop(gl_FragCoord.xy + uSkyView.xy)), 1.0);
+    return;
+  }
+#endif
   vec3 albedo = texelFetch(uAlbedo, texel, 0).rgb;
   vec4 emission = decodeRay(texelFetch(uEmission, texel, 0));
   vec3 emissive = emission.rgb;

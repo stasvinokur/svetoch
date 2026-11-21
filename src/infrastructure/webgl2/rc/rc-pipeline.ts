@@ -1,6 +1,7 @@
 import type { RenderFrame } from "@app/dto/render-frame";
 import { JFA_JUMPS, type DebugSelection } from "@app/ports/renderer-debug";
 import { type CascadeConfig, type CascadeLevel, LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
+import { SUN_INNER_COSINE, SUN_OUTER_COSINE } from "@domain/engine/lighting/environment";
 import type { LinearColor } from "@domain/engine/lighting/color";
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH } from "@domain/engine/world/camera";
 import { BASE_PASS_NAMES, type GpuPassTimer, PASS_NAMES, SPRITE_PASS } from "../gpu-pass-timer";
@@ -14,6 +15,7 @@ import lightingFragment from "../shaders/rc/lighting.frag.glsl?raw";
 import mergeFragment from "../shaders/rc/merge.frag.glsl?raw";
 import postFragment from "../shaders/rc/post.frag.glsl?raw";
 import sceneFragment from "../shaders/rc/scene.frag.glsl?raw";
+import skyShader from "../shaders/rc/sky.glsl?raw";
 import seedFragment from "../shaders/rc/seed.frag.glsl?raw";
 import syncFragment from "../shaders/rc/sync.frag.glsl?raw";
 import march from "../shaders/rc/march.glsl?raw";
@@ -36,6 +38,11 @@ interface CascadeTargets {
 type DebugOutput = Exclude<DebugSelection, { view: "final" }>;
 
 export const PROBE_READBACK_FRAMES = 4;
+const SKY_UNIFORMS = ["uSky", "uDirectionalSky", "uZenith", "uSunRadiance", "uSunDirection"] as const;
+const OUTDOOR_DEFINE = `#define OUTDOOR_SKY
+#define SUN_OUTER ${SUN_OUTER_COSINE}
+#define SUN_INNER ${SUN_INNER_COSINE}
+`;
 const DEFAULT_SKY: LinearColor = { r: 0.010, g: 0.014, b: 0.022 };
 
 export class RcPipeline {
@@ -78,7 +85,7 @@ export class RcPipeline {
   private scriptBounce?: boolean;
   private amortize?: boolean;
   private bounceEnabled = false;
-  private sky = DEFAULT_SKY;
+  private skyOverride?: LinearColor;
   private jfaStep = -1;
   private refreshCascades = false;
 
@@ -94,6 +101,7 @@ export class RcPipeline {
     private readonly liquidMaterial?: number,
     readPlayerLight = false,
     probeCapacity = 0,
+    private readonly openAir?: number,
   ) {
     this.sceneGraph = new PassGraph(timing ?? undefined);
     this.rcGraph = new PassGraph(timing ?? undefined);
@@ -105,6 +113,8 @@ export class RcPipeline {
     const sprites = shared.sprites;
     const cave = liquidMaterial !== undefined;
     const caveDefine = cave ? "#define CAVE_MATERIALS\n" : "";
+    const outdoor = openAir !== undefined;
+    const outdoorDefine = outdoor ? OUTDOOR_DEFINE : "";
 
     // Validate the mixed MRT before allocating the directional atlases.
     this.albedo = resources.texture(LIGHTING_WIDTH, LIGHTING_HEIGHT, gl.SRGB8_ALPHA8);
@@ -138,8 +148,8 @@ export class RcPipeline {
     const mergeUniforms = ["uNear", "uFar", "uGrid", "uFarGrid", "uRaySide", "uHasFar", "uFarOffset"] as const;
     const worldUniforms = ["uWorld", "uPalette", "uZoneOrigin"] as const;
     this.programs = {
-      scene: resources.program("scene_mrt", caveDefine + sceneFragment, [
-        ...worldUniforms, "uOutside", ...(cave ? ["uLiquid", "uTime"] as const : []),
+      scene: resources.program("scene_mrt", caveDefine + outdoorDefine + sceneFragment, [
+        ...worldUniforms, "uOutside", ...(outdoor ? ["uOpenAir"] as const : []), ...(cave ? ["uLiquid", "uTime"] as const : []),
       ]),
       light: resources.program("emissive_add", caveDefine + lightFragment, [
         "uZone", ...(cave ? worldUniforms : []),
@@ -147,16 +157,17 @@ export class RcPipeline {
       seed: resources.program("jfa_seed", seedFragment, ["uGeometry"]),
       jump: resources.program("jfa_jump", jumpFragment, ["uSeeds", "uJump"]),
       distance: resources.program("jfa_distance", distanceFragment, ["uSeeds", "uGeometry"]),
-      trace: resources.program("rc_trace", march + traceFragment, [
+      trace: resources.program("rc_trace", outdoorDefine + skyShader + march + traceFragment, [
         "uGeometry", "uAlbedo", "uEmission", "uDistance", "uPrevious", "uGrid", "uRaySide",
-        "uSpacing", "uBaseSpacing", "uInterval", "uBounce", "uProbePhase", "uHistoryOffset", "uHistoryPhase", "uSky",
+        "uSpacing", "uBaseSpacing", "uInterval", "uBounce", "uProbePhase", "uHistoryOffset", "uHistoryPhase", ...(outdoor ? SKY_UNIFORMS : ["uSky"] as const),
       ]),
       merge: resources.program("rc_merge", mergeFragment, mergeUniforms),
       mean: sprites
         ? resources.program("irr_mean", "#define KEEP_DIRECTIONS\n" + mergeFragment, mergeUniforms) : null,
-      lighting: resources.program("lighting", caveDefine + lightingFragment, [
+      lighting: resources.program("lighting", caveDefine + outdoorDefine + (outdoor ? skyShader : "") + lightingFragment, [
         "uGeometry", "uAlbedo", "uEmission", "uIrradiance", "uDistance", "uSpacing", "uProbePhase",
         ...(cave ? ["uSeeds"] as const : []),
+        ...(outdoor ? [...SKY_UNIFORMS, "uSkyView"] as const : []),
       ]),
       post: resources.program("post", postFragment, ["uColor", "uOutput", "uViewOffset"]),
     };
@@ -201,11 +212,11 @@ export class RcPipeline {
 
   setLightingOptions(debugBounce: boolean | undefined, scriptBounce: boolean | undefined,
     amortize: boolean | undefined, sky: LinearColor | undefined): void {
-    if ((sky ?? DEFAULT_SKY) !== this.sky || amortize !== this.amortize) this.invalidateCascades();
+    if (sky !== this.skyOverride || amortize !== this.amortize) this.invalidateCascades();
     this.debugBounce = debugBounce;
     this.scriptBounce = scriptBounce;
     this.amortize = amortize;
-    this.sky = sky ?? DEFAULT_SKY;
+    this.skyOverride = sky;
   }
 
   invalidateCascades(): void { this.refreshCascades = true; }
@@ -317,7 +328,7 @@ export class RcPipeline {
         }
         const cascade = this.cascades[index];
         const { target, directions } = views.assembleIndirect(index, cascade.merged!.texture, cascade.level.raySide);
-        this.lightWith(target.texture, cascade);
+        this.lightWith(target.texture, cascade, frame);
         this.drawSpritesWith(frame, directions, cascade);
         this.drawPost(frame);
         break;
@@ -476,6 +487,7 @@ export class RcPipeline {
     this.bind(u.uPalette, 1, this.shared.palette);
     this.gl.uniform2i(u.uZoneOrigin, frame.zoneX, frame.zoneY);
     this.gl.uniform1i(u.uOutside, this.outsideMaterial);
+    if (this.openAir !== undefined) this.gl.uniform1i(u.uOpenAir, this.openAir);
     if (this.liquidMaterial !== undefined) {
       this.gl.uniform1i(u.uLiquid, this.liquidMaterial);
       this.gl.uniform1f(u.uTime, frame.sceneTime);
@@ -560,7 +572,7 @@ export class RcPipeline {
       gl.uniform1f(u.uBaseSpacing, this.config.baseSpacing);
       gl.uniform2f(u.uInterval, level.start, level.end);
       gl.uniform1i(u.uBounce, Number(this.bounceEnabled && this.historyValid));
-      gl.uniform3f(u.uSky, this.sky.r, this.sky.g, this.sky.b);
+      this.bindSky(u, frame);
       gl.uniform2f(u.uProbePhase, phaseX, phaseY);
       gl.uniform2f(u.uHistoryOffset, frame.zoneX - this.historyX, frame.zoneY - this.historyY);
       gl.uniform2f(u.uHistoryPhase, this.historyPhaseX, this.historyPhaseY);
@@ -591,11 +603,25 @@ export class RcPipeline {
     this.draw();
   }
 
-  private readonly drawLighting = (): void => {
-    this.lightWith(this.current.texture, this.cascades[0]);
+  private bindSky(u: Record<typeof SKY_UNIFORMS[number], WebGLUniformLocation>, frame: RenderFrame): void {
+    const gl = this.gl;
+    const environment = this.skyOverride ? undefined : frame.environment;
+    const sky = this.skyOverride ?? environment?.horizon ?? DEFAULT_SKY;
+    gl.uniform3f(u.uSky, sky.r, sky.g, sky.b);
+    if (this.openAir === undefined) return;
+    gl.uniform1i(u.uDirectionalSky, Number(environment !== undefined));
+    if (!environment) return;
+    const { zenith, sun, sunAngle } = environment;
+    gl.uniform3f(u.uZenith, zenith.r, zenith.g, zenith.b);
+    gl.uniform3f(u.uSunRadiance, sun.r, sun.g, sun.b);
+    gl.uniform2f(u.uSunDirection, Math.cos(sunAngle), -Math.sin(sunAngle));
+  }
+
+  private readonly drawLighting = (frame: RenderFrame): void => {
+    this.lightWith(this.current.texture, this.cascades[0], frame);
   };
 
-  private lightWith(irradiance: WebGLTexture, cascade: CascadeTargets): void {
+  private lightWith(irradiance: WebGLTexture, cascade: CascadeTargets, frame: RenderFrame): void {
     const u = this.use(this.programs.lighting, this.lighting);
     this.bind(u.uGeometry, 0, this.geometry);
     this.bind(u.uAlbedo, 1, this.albedo);
@@ -603,6 +629,10 @@ export class RcPipeline {
     this.bind(u.uIrradiance, 3, irradiance);
     this.bind(u.uDistance, 4, this.distance.texture);
     if (this.liquidMaterial !== undefined) this.bind(u.uSeeds, 5, this.seedB.texture);
+    if (this.openAir !== undefined) {
+      this.bindSky(u, frame);
+      this.gl.uniform3f(u.uSkyView, frame.zoneX, frame.zoneY, frame.cameraPixelX);
+    }
     this.gl.uniform1f(u.uSpacing, cascade.level.spacing);
     this.gl.uniform2f(u.uProbePhase, cascade.phaseX, cascade.phaseY);
     this.draw();

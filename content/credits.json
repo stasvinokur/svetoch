@@ -1,0 +1,34 @@
+{
+  "title": "Светоч",
+  "description": "Демка на собственном движке, Radiance Cascades на WebGL2",
+  "author": "Wertyk",
+  "development": "Код написан ИИ-агентами (Claude и Codex) под руководством автора. Решения, ревью и проверка на железе — автора.",
+  "tools": "Инструменты: TypeScript, Vite, WebGL2, WebAudio, Pyodide (CPython в браузере)",
+  "music": "«Пещера» и «Рассвет», созданы в Suno (ИИ)",
+  "technique": [
+    {
+      "label": "Radiance Cascades — исходное описание метода (Sannikov)",
+      "url": "https://github.com/Raikiri/RadianceCascadesPaper/blob/main/out_latexmk2/RadianceCascades.pdf"
+    },
+    {
+      "label": "Интервалы и коррекция артефактов — Osborne и Sannikov, arXiv 2408.14425",
+      "url": "https://arxiv.org/abs/2408.14425"
+    },
+    {
+      "label": "jason.today/rc — идеи шейдеров (MIT)",
+      "url": "https://jason.today/rc"
+    }
+  ],
+  "components": [
+    {
+      "label": "Pyodide — MPL-2.0",
+      "url": "https://github.com/pyodide/pyodide/blob/main/LICENSE"
+    },
+    {
+      "label": "CPython — PSF License",
+      "url": "https://docs.python.org/3/license.html"
+    }
+  ],
+  "testers": [],
+  "sourceUrl": ""
+}

@@ -48,6 +48,37 @@ def jump_at(page, x):
         page.keyboard.up("Space")
 
 
+def test_the_hot_hammer_lights_nearby_air_as_it_swings(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}{FORGE}")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.locator("canvas").focus()
+    page.keyboard.down("KeyD")
+    try:
+        for x in (360, 472, 584, 720, 956):
+            jump_at(page, x)
+        wait_at_x(page, 1144)
+    finally:
+        page.keyboard.up("KeyD")
+    page.wait_for_function("window.__SVETOCH_ZONE__.playerY === 344", timeout=25_000)
+    cx, cy = page.evaluate("[window.__SVETOCH_ZONE__.cameraX, window.__SVETOCH_ZONE__.cameraY]")
+    # Air just left of the head at its left turn (head centre ~1219, 280). The chain
+    # runs up and to the right from there, so it never covers this patch.
+    patch = (int(1192 - cx), int(276 - cy), 8, 6)
+
+    def at_phase(start, end):
+        page.wait_for_function("""([start, end]) => {
+            const phase = window.__SVETOCH_ZONE__.elapsed % 4.8;
+            return phase >= start && phase < end;
+        }""", arg=[start, end], timeout=45_000)
+        return luminance(page, *patch)
+
+    far = at_phase(1.0, 1.25)
+    near = at_phase(3.4, 3.65)
+    assert near > far + 2
+    assert errors == []
+
+
 def test_lever_sparks_add_light_and_the_exit_shows_zone_four_teaser(demo_url, gi_page):
     page, errors = gi_page
     page.goto(f"{demo_url}{FORGE}")
@@ -64,11 +95,20 @@ def test_lever_sparks_add_light_and_the_exit_shows_zone_four_teaser(demo_url, gi
     cx, cy = page.evaluate("[window.__SVETOCH_ZONE__.cameraX, window.__SVETOCH_ZONE__.cameraY]")
     # The sparks travel through air below this patch during the first 0.3 seconds.
     patch = (int(2201 - cx), int(258 - cy), 30, 12)
+    indicator = (int(2222 - cx), int(323 - cy), 4, 4)
     before = luminance(page, *patch)
+    unlit = luminance(page, *indicator)
+    lever_pixels = """() => {
+        const zone = window.__SVETOCH_ZONE__;
+        return [zone.materialAt(2206, 310), zone.materialAt(2226, 310), zone.materialAt(2224, 325)];
+    }"""
+    assert page.evaluate(lever_pixels) == [7, 0, 0]
     page.keyboard.press("KeyE")
     struck_at = page.evaluate("window.__SVETOCH_ZONE__.elapsed")
     page.wait_for_function("(t) => window.__SVETOCH_ZONE__.elapsed >= t + 0.3",
                            arg=struck_at, timeout=25_000)
+    assert page.evaluate(lever_pixels) == [0, 7, 8]
+    assert luminance(page, *indicator) > unlit + 3
     assert luminance(page, *patch) > before + 2
 
     page.keyboard.down("KeyD")
@@ -79,7 +119,7 @@ def test_lever_sparks_add_light_and_the_exit_shows_zone_four_teaser(demo_url, gi
         page.keyboard.up("KeyD")
     page.keyboard.press("KeyE")
     expect(page.get_by_role("heading", name="Зона пройдена", exact=True)).to_be_visible()
-    expect(page.get_by_text("IV — скоро", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Дальше → IV. Рассвет", exact=True)).to_be_visible()
     assert errors == []
 
 

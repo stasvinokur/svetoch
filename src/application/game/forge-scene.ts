@@ -1,10 +1,10 @@
 import { LIGHTING_HEIGHT, LIGHTING_MARGIN, LIGHTING_SNAP, LIGHTING_WIDTH } from "@domain/engine/world/camera";
+import { ForgeLever } from "@domain/game/forge-lever";
 import { interactionDistanceSquared, INTERACT_RANGE_SQUARED } from "@domain/game/interaction-range";
-import { LavaSurface } from "@domain/game/lava";
+import { LAVA_CRUST_ID, LavaSurface, touchesForgeLava } from "@domain/game/lava";
 import { Pendulums } from "@domain/game/pendulum";
 import type { Player } from "@domain/game/player";
 import { Sparks, SPARK_LIMIT, SPARK_RADIUS } from "@domain/game/sparks";
-import { touchesLava } from "@domain/game/zone-progress";
 import type { ZonePoint } from "@domain/game/zone";
 import type { RenderFrame } from "../dto/render-frame";
 import type { LoadedZone } from "./load-zone";
@@ -14,26 +14,41 @@ export class ForgeScene {
   readonly emitterCapacity: number;
   private readonly surfaces: readonly LavaSurface[];
   private readonly pendulums: Pendulums;
-  private readonly levers: readonly ZonePoint[];
+  private readonly levers: readonly ForgeLever[];
+  private time = 0;
 
   static create(zone: LoadedZone): ForgeScene | undefined {
     const { pendulums, levers } = zone.definition;
-    if (pendulums?.length || levers?.length || zone.lava !== undefined && zone.world.pixels.includes(zone.lava)) {
-      return new ForgeScene(zone);
+    const material = zone.materials[LAVA_CRUST_ID];
+    const crust = material?.occluder && !material.solid && material.emissive.r > 0 ? LAVA_CRUST_ID : -1;
+    if (pendulums?.length || levers?.length || zone.lava !== undefined && zone.world.pixels.includes(zone.lava)
+        || crust >= 0 && zone.world.pixels.includes(crust)) {
+      return new ForgeScene(zone, crust);
     }
   }
 
-  private constructor(private readonly zone: LoadedZone) {
+  private constructor(private readonly zone: LoadedZone, private readonly crust: number) {
     const { definition, terrain, world, materials, lava, iron } = zone;
-    this.sparks = new Sparks(terrain);
-    this.levers = definition.levers ?? [];
-    this.emitterCapacity = this.levers.length ? SPARK_LIMIT : 0;
     this.surfaces = lava === undefined ? [] : definition.pools.filter((pool) => pool.material === lava)
-      .map((pool) => new LavaSurface(pool, lava));
-    this.pendulums = new Pendulums(definition.pendulums ?? [], world, materials, iron ?? -1, lava ?? -1);
+      .map((pool) => new LavaSurface(pool, lava, crust));
+    for (const surface of this.surfaces) surface.seedDepth(world);
+    this.pendulums = new Pendulums(definition.pendulums ?? [], world, materials, iron ?? -1, lava ?? -1, crust);
+    this.levers = (definition.levers ?? []).map((origin) =>
+      new ForgeLever(origin, world, materials, iron ?? -1, lava ?? -1, crust));
+    this.sparks = new Sparks(terrain, (origin) => {
+      for (let i = 0; i < this.levers.length; i++) {
+        if (this.levers[i].origin === origin) this.levers[i].strike(this.time);
+      }
+    });
+    this.emitterCapacity = this.levers.length ? SPARK_LIMIT : 0;
   }
 
   stepTerrain(time: number, cameraX: number): void {
+    for (let i = 0; i < this.levers.length; i++) {
+      if (time < this.time) this.levers[i].reset();
+      else this.levers[i].step(time);
+    }
+    this.time = time;
     // Include the probe grid outside the view and its full snap interval.
     const left = Math.floor(cameraX) - LIGHTING_MARGIN - LIGHTING_SNAP;
     const right = left + LIGHTING_WIDTH + LIGHTING_SNAP;
@@ -42,15 +57,24 @@ export class ForgeScene {
   }
 
   touchesLava(player: Player): boolean {
-    const { lava, terrain } = this.zone;
-    return lava !== undefined && touchesLava(player, terrain, lava);
+    const { lava, world } = this.zone;
+    return (lava !== undefined || this.crust >= 0)
+      && touchesForgeLava(player, world, lava ?? -1, this.crust, this.isHotMetal);
   }
+
+  private readonly isHotMetal = (offset: number): boolean => {
+    if (this.pendulums.hasHotPixel(offset)) return true;
+    for (let i = 0; i < this.levers.length; i++) {
+      if (this.levers[i].hasHotPixel(offset)) return true;
+    }
+    return false;
+  };
 
   nearbyLever(player: Player): ZonePoint | undefined {
     let nearest: ZonePoint | undefined;
     let distance = Infinity;
     for (let i = 0; i < this.levers.length; i++) {
-      const lever = this.levers[i];
+      const lever = this.levers[i].origin;
       const d = interactionDistanceSquared(player, lever.x, lever.y);
       if (d <= INTERACT_RANGE_SQUARED && d < distance) {
         nearest = lever;
@@ -63,7 +87,7 @@ export class ForgeScene {
   strikeOnPassing(previousX: number, x: number): boolean {
     let struck = false;
     for (let i = 0; i < this.levers.length; i++) {
-      const lever = this.levers[i];
+      const lever = this.levers[i].origin;
       if (previousX < lever.x && x >= lever.x && this.sparks.burst(lever)) struck = true;
     }
     return struck;

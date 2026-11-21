@@ -26,8 +26,9 @@ export class ZoneAudio {
   private muted = false;
 
   constructor(private readonly output: AudioOutput, private readonly probe: LightProbe,
-              private zone: string, seed: number) {
+              private zone: string, seed: number, previewDawn = false) {
     this.rng = new Rng(seed);
+    output.setTrack(zone === "zone4" || previewDawn ? "dawn" : "cave");
   }
 
   get isMuted(): boolean { return this.muted; }
@@ -52,6 +53,7 @@ export class ZoneAudio {
 
   setZone(id: string): void {
     this.zone = id;
+    this.output.setTrack(id === "zone4" ? "dawn" : "cave");
     this.reset();
   }
 
@@ -75,11 +77,12 @@ export class ZoneAudio {
 
   step(
     dt: number, player: Player, cameraX: number, flares: Flares, flies: Fireflies, finished: boolean,
-    crystals: Crystals,
+    crystals: Crystals, outdoors = false,
   ): void {
     this.openness = smoothOpenness(this.openness,
       lightOpenness(this.probe.readLight(player.x, player.y - player.height / 2)), dt);
-    this.output.setMood(audioMoodPolicy(this.openness, this.zone, player.inLiquid));
+    this.output.setMood(audioMoodPolicy(outdoors ? Math.max(0.8, this.openness) : this.openness,
+      this.zone, player.inLiquid, outdoors));
 
     if (!finished) {
       this.playerCues(player, cameraX);

@@ -1,3 +1,4 @@
+import type { Environment } from "@domain/engine/lighting/environment";
 import type { CameraView } from "@domain/engine/world/camera";
 
 export class RenderFrame implements CameraView {
@@ -10,6 +11,7 @@ export class RenderFrame implements CameraView {
   bounceEnabled = true;
   lightRevision = 0;
   sceneTime = 0;
+  environment?: Environment;
   probeX = NaN;
   probeY = NaN;
 
@@ -67,6 +69,7 @@ export class RenderFrame implements CameraView {
     this.bounceEnabled = true;
     this.lightRevision = 0;
     this.sceneTime = 0;
+    this.environment = undefined;
     this.probeX = this.probeY = NaN;
     this.probeCount = 0;
     this.spriteCount = 0;
