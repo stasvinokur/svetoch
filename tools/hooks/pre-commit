@@ -1,0 +1,22 @@
+#!/bin/sh
+
+if ! staged_paths=$(git diff --cached --name-only -- svetoch/); then
+    printf '%s\n' 'pre-commit: cannot read staged paths' >&2
+    exit 1
+fi
+[ -n "$staged_paths" ] || exit 0
+
+cd svetoch || exit 1
+
+run_check() {
+    label=$1
+    shift
+    if ! "$@"; then
+        printf 'pre-commit: %s failed in svetoch/\n' "$label" >&2
+        exit 1
+    fi
+}
+
+run_check privacy-check uv run --frozen tools/privacy_check.py
+run_check check_boundaries uv run --frozen tools/check_boundaries.py
+run_check typecheck pnpm typecheck
