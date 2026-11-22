@@ -1,7 +1,7 @@
 {
   "title": "Светоч",
   "description": "Демка на собственном движке, Radiance Cascades на WebGL2",
-  "author": "Wertyk",
+  "author": "StasVinokur",
   "development": "Код написан ИИ-агентами (Claude и Codex) под руководством автора. Решения, ревью и проверка на железе — автора.",
   "tools": "Инструменты: TypeScript, Vite, WebGL2, WebAudio, Pyodide (CPython в браузере)",
   "music": "«Пещера» и «Рассвет», созданы в Suno (ИИ)",
