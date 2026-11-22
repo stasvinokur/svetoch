@@ -191,17 +191,21 @@ def check_navigation(
         if not isinstance(build, dict) or not all(isinstance(build.get(key), str) for key in (*BUILD_FIELDS, "date")):
             raise SmokeFailure("В version.json отсутствуют данные сборки")
 
+        # The game screen hides the loader badge once its styles load, so wait for the label, not visibility.
         badge = page.locator("#svetoch-build")
-        badge.wait_for(state="visible")
+        page.wait_for_function("document.getElementById('svetoch-build')?.textContent !== ''")
         if page.evaluate("globalThis.__SVETOCH_BUILD__") != build:
             raise SmokeFailure("__SVETOCH_BUILD__ не совпадает с version.json")
         date = ".".join(reversed(build["date"][:10].split("-")))
         label = f'v{build["version"]} · {build["commit"]} · {date}'
-        if badge.inner_text() != label or label not in logs:
+        if badge.get_attribute("hidden") is not None or badge.text_content() != label or label not in logs:
             raise SmokeFailure("Версия на плашке или в консоли не совпадает с version.json")
 
         page.locator("#svetoch-loading").wait_for(state="hidden")
         rendering = Rendering(page.wait_for_function(RENDER_OUTCOME).json_value())
+        # On the game screen the badge would cover the touch buttons; the title and menu show the version.
+        if page.locator("main.game-screen").count() and badge.is_visible():
+            raise SmokeFailure("Плашка загрузчика видна поверх игрового экрана")
     except SmokeFailure:
         raise
     except (Error, ValueError) as error:

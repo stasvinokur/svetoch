@@ -97,3 +97,33 @@ def test_landscape_phone_fills_viewport_and_gets_touch_hint(demo_url, mobile_pag
     assert canvas["x"] + canvas["width"] >= width - 1
     assert canvas["y"] + canvas["height"] >= height - 1
     expect(page.get_by_role("group", name="Сенсорное управление").get_by_role("button", name="Прыжок")).to_be_visible()
+    page.locator('button[aria-controls="xray-timing"]').click()
+    panel = page.locator(".xray-panel")
+    expect(panel).to_be_visible(timeout=TIMEOUT)
+    expect(page.locator(".hud-performance")).to_be_hidden()
+    hint_box = hint.bounding_box()
+    assert hint_box["x"] + hint_box["width"] <= panel.bounding_box()["x"] + 1
+
+
+def test_xray_panel_keeps_hud_corner_out_from_under_it(demo_url, gi_page):
+    page, errors = gi_page
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.goto(f"{demo_url}?skipintro=1&q=potato&fmt=8")
+    expect(page.locator("canvas")).to_be_focused(timeout=TIMEOUT)
+    performance = page.locator(".hud-performance")
+    sound = page.locator(".hud-sound")
+    expect(sound).to_be_visible()
+    page.get_by_role("button", name="F1 Рентген").click()
+    panel = page.locator("#xray-timing")
+    expect(panel).to_be_visible(timeout=TIMEOUT)
+    panel_left = panel.bounding_box()["x"]
+    box = performance.bounding_box()
+    assert box is not None
+    assert box["x"] + box["width"] <= panel_left
+    expect(sound).to_be_hidden()
+    panel.get_by_role("button", name="Закрыть рентген").click()
+    expect(panel).to_be_hidden()
+    expect(sound).to_be_visible()
+    box = performance.bounding_box()
+    assert box["x"] + box["width"] > panel_left
+    assert errors == []

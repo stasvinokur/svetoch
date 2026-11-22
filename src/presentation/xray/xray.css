@@ -12,12 +12,27 @@
   padding-block-start: max(0.75rem, 1.8vh, env(safe-area-inset-top));
   padding-inline-end: max(clamp(0.75rem, 2vw, 1.625rem), env(safe-area-inset-right));
   border-inline-start: 1px solid color-mix(in srgb, var(--sv-cyan, #7fe6f2) 42%, transparent);
-  background: var(--sv-surface-strong, rgba(11, 16, 29, 0.9));
+  /* Same tone as the glass surface, but opaque: HUD buttons under the panel must not show through. */
+  background: linear-gradient(var(--sv-surface-strong, rgba(11, 16, 29, 0.9)), var(--sv-surface-strong, rgba(11, 16, 29, 0.9))),
+    var(--sv-night, #070b14);
   color: var(--sv-text, #eef2f8);
   color-scheme: dark;
   font: 0.8125rem / 1.45 var(--sv-font-ui, system-ui, sans-serif);
   font-variant-numeric: tabular-nums;
   overscroll-behavior: contain;
+}
+
+/* The open panel covers the right edge of the stage. The quality label moves left of the panel when the
+   stage has room, hints center in the visible part of the scene, and the sound button steps aside. */
+.stage:has(> .xray-panel:not([hidden])) .hud-performance { right: calc(min(30rem, 60%) + var(--game-inset)); }
+.stage:has(> .xray-panel:not([hidden])) .hud-sound { display: none; }
+.stage:has(> .xray-panel:not([hidden])) .zone-hint {
+  left: calc((100% - min(30rem, 60%)) / 2);
+  max-width: calc(100% - min(30rem, 60%) - var(--game-left) - var(--game-inset));
+}
+
+@container (max-width: 72rem) {
+  .stage:has(> .xray-panel:not([hidden])) .hud-performance { display: none; }
 }
 
 .xray-panel[hidden],

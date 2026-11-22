@@ -190,6 +190,10 @@ body:has(> .game-screen),
 
 .game-screen[hidden] { display: none; }
 
+/* The loader badge sits in the corner where the game keeps touch buttons and the sound toggle.
+   The title screen, the Esc menu and F1 show the version during play. */
+body:has(> .game-screen) > #svetoch-build { display: none; }
+
 .game-screen .stage {
   --game-inset: clamp(0.6rem, 2.22cqw, 2rem);
   --game-top: max(var(--game-inset), env(safe-area-inset-top));
