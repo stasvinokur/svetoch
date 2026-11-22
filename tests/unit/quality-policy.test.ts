@@ -4,7 +4,7 @@ import {
 } from "@app/engine/quality-policy";
 
 const base: QualityMetrics = {
-  gpuP95: 8, cpuP95: 1, frameP95: 16.8, rafP05: 16.4, rafP95: 16.8, rafP99: 17, refreshMs: 1000 / 60,
+  gpuP95: 8, cpuP95: 1, frameP95: 16.8, rafP05: 16.4, rafP95: 16.8, rafP99: 17, refreshMs: 1000 / 60, pacingK: 1,
 };
 const overload = { ...base, gpuP95: 12, frameP95: 21 };
 const headroom = { ...base, gpuP95: 4 };
@@ -161,3 +161,14 @@ test("allows a promotion without GPU timers with 120 Hz jitter while missed refr
   expect(replay(initialQuality(2, 0), [[0, fast], [10000, fast]]).changes).toEqual([[10000, 1]]);
   expect(replay(initialQuality(2, 0), [[0, missed], [10000, missed]]).changes).toEqual([]);
 });
+
+test.each([[120, 2, [[10000, 3]]], [144, 2, [[10000, 3]]], [240, 3, []]] as const)(
+  "uses the paced interval at %i Hz with stride %i", (hz, pacingK, missedChanges) => {
+    const refreshMs = 1000 / hz;
+    const paced = { ...base, refreshMs, pacingK, gpuP95: null, rafP95: refreshMs, frameP95: pacingK * refreshMs };
+    expect(replay(initialQuality(0, -3000), [[0, paced], [1500, paced]]).changes).toEqual([]);
+    expect(replay(initialQuality(2, -3000), [[0, paced], [10000, paced]]).changes).toEqual([[10000, 1]]);
+    const missed = { ...paced, frameP95: (pacingK + 1) * refreshMs };
+    expect(replay(initialQuality(2, -3000), [[0, missed], [10000, missed]]).changes).toEqual(missedChanges);
+  },
+);

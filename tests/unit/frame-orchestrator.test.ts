@@ -10,6 +10,8 @@ import { FIXED_STEP_SECONDS, FixedStep } from "@domain/engine/sim/fixed-step";
 class MemoryScheduler implements FrameScheduler {
   private onFrame: FrameCallback | undefined;
   private onPauseChange: PauseCallback | undefined;
+  private stride = 1;
+  private refreshes = 0;
 
   constructor(private paused = false) {}
 
@@ -19,13 +21,16 @@ class MemoryScheduler implements FrameScheduler {
     onPauseChange(this.paused);
   }
 
+  setVsyncStride(k: number): void { this.stride = k; }
+
   stop(): void {
     this.onFrame = undefined;
     this.onPauseChange = undefined;
+    this.refreshes = 0;
   }
 
   frameAt(timeMs: number): void {
-    this.onFrame?.(timeMs);
+    if (this.onFrame && this.refreshes++ % this.stride === 0) this.onFrame(timeMs);
   }
 
   setPaused(paused: boolean): void {

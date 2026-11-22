@@ -204,7 +204,7 @@ test("an eight-second Dawn tour reaches the cliff with full sunrise", async () =
   expect(game.player.x).toBe(dawn.exit.x);
   expect(frame.environment?.sunAngle).toBeCloseTo(sunriseAt(SUNRISE_SECONDS).sunAngle);
   expect(game.credits).toBeUndefined();
-  expect(run.summarizeTour("zone4", game.tourProgress)).toMatchObject({
+  expect(run.summarizeTour("zone4", game.tourProgress, DEFAULT_REFRESH_INTERVAL)).toMatchObject({
     zone: "zone4", progress: 1, emitters: { p50: expect.any(Number), max: expect.any(Number) },
   });
   expect(run.completed).toBe(true);
@@ -217,16 +217,21 @@ test("the four-zone tour uses distance weights and excludes scene loading from c
   const run = new BenchmarkRun(8, game, true, route);
   run.start(0);
   const visited = [];
+  let delayedTime = -1;
   for (let time = 0; !run.completed && time < 20_000; time += 20) {
     frame.clear();
     run.buildFrame(frame, time);
-    run.recordFrame(2, frame.emitterCount);
+    run.recordGpu(time - 20, 4 + visited.length);
+    run.recordGpu(delayedTime, 100); // A result from before the last zone switch.
+    run.recordFrame(2 + visited.length, frame.emitterCount);
     const next = run.nextSegment;
     if (!next && !run.completed) continue;
     expect(game.tourProgress).toBe(1);
     expect(game.player.x).toBe(game.zone.definition.exit.x);
     visited.push(game.zone.definition.id);
     if (next) {
+      delayedTime = time;
+      if (visited.length === 2) run.recordPacingChange(2);
       game = new ZoneScene(next.zone, config, null, 0, next.seconds);
       frame = frameFor(game);
       time += 2000;
@@ -234,14 +239,25 @@ test("the four-zone tour uses distance weights and excludes scene loading from c
     }
   }
   expect(visited).toEqual(["zone1", "zone2", "zone3", "zone4"]);
-  const tour = run.summarizeTour("zone4", game.tourProgress);
+  const tour = run.summarizeTour("zone4", game.tourProgress, DEFAULT_REFRESH_INTERVAL);
   const distance = [cave, grotto, forge, dawn].reduce((sum, zone) => sum + zone.exit.x - zone.spawn.x, 0);
   expect(tour.zone).toBe("route");
   expect(tour.progress).toBe(1);
-  expect(tour.zones).toEqual([cave, grotto, forge, dawn].map((zone) => ({
+  expect(tour.zones).toMatchObject([cave, grotto, forge, dawn].map((zone) => ({
     id: zone.id, fraction: (zone.exit.x - zone.spawn.x) / distance,
     emitters: { p50: expect.any(Number), max: expect.any(Number) },
   })));
+  expect(tour.zones![0]).toMatchObject({
+    fps: null, cpuP95Ms: { value: null }, gpuFrameMs: { source: null, p50: null, p95: null }, pacingK: 1,
+  });
+  for (let i = 1; i < tour.zones!.length; i++) {
+    expect(tour.zones![i]).toMatchObject({
+      fps: 50, frameIntervalMs: { p50: 20, p95: 20, p99: 20 },
+      onTimeFrameShareTarget60: { value: 0 }, onTimeFrameShareTarget60Strict: { value: 0 },
+      cpuP95Ms: { value: 2 + i }, gpuFrameMs: { source: "GPU-замер", p50: 4 + i, p95: 4 + i },
+      pacingK: i < 2 ? 1 : 2,
+    });
+  }
   expect(tour.loading).toEqual({ count: 3, excludedMs: 6060 });
   expect(run.summarize(DEFAULT_REFRESH_INTERVAL)).toMatchObject({
     frameIntervalMs: { p50: 20, p95: 20, p99: 20 },

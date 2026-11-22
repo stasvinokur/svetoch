@@ -127,6 +127,23 @@ def test_dawn_benchmark_reports_the_completed_tour(demo_url, gi_page, zone):
         assert [segment["id"] for segment in tour["zones"]] == ["zone1", "zone2", "zone3", "zone4"]
         assert sum(segment["fraction"] for segment in tour["zones"]) == pytest.approx(1)
         assert all(segment["emitters"]["max"] >= segment["emitters"]["p50"] for segment in tour["zones"])
+        assert all(segment["pacingK"] is None for segment in tour["zones"])
+        assert report["initialPacingK"] is None and report["pacingChanges"] == []
+        for segment in tour["zones"][1:]:
+            assert segment["fps"] > 0
+            interval = segment["frameIntervalMs"]
+            assert 0 < interval["p50"] <= interval["p95"] <= interval["p99"]
+            strict = segment["onTimeFrameShareTarget60Strict"]["value"]
+            timely = segment["onTimeFrameShareTarget60"]["value"]
+            assert 0 <= strict <= timely <= 1
+            assert sum(segment["vsyncs"].values()) == pytest.approx(1)
+            assert segment["cpuP95Ms"]["value"] >= 0
+            gpu = segment["gpuFrameMs"]
+            if gpu["source"] is None:
+                assert gpu["p50"] is None and gpu["p95"] is None
+            else:
+                assert gpu["source"] == "GPU-замер"
+                assert 0 < gpu["p50"] <= gpu["p95"]
         assert tour["loading"]["count"] == 3
         assert tour["loading"]["excludedMs"] > 0
     assert errors == []

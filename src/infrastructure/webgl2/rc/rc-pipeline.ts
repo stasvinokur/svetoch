@@ -102,6 +102,7 @@ export class RcPipeline {
     readPlayerLight = false,
     probeCapacity = 0,
     private readonly openAir?: number,
+    private readonly worldEditsUseLightRevision = false,
   ) {
     this.sceneGraph = new PassGraph(timing ?? undefined);
     this.rcGraph = new PassGraph(timing ?? undefined);
@@ -238,7 +239,9 @@ export class RcPipeline {
     if (timeMs !== undefined) this.probe?.poll();
     const zoneMoved = !this.historyValid || frame.zoneX !== this.historyX || frame.zoneY !== this.historyY;
     const bounce = this.bounceEnabled = this.debugBounce ?? this.scriptBounce ?? frame.bounceEnabled;
-    const sceneChanged = zoneMoved || this.shared.world.dirty !== null || frame.lightRevision !== this.lastLightRevision
+    // Game terrain animates through the material map. Its explicit edits also bump lightRevision.
+    const editedWorld = !this.worldEditsUseLightRevision && this.shared.world.dirty !== null;
+    const sceneChanged = zoneMoved || editedWorld || frame.lightRevision !== this.lastLightRevision
       || bounce !== this.lastBounceEnabled || this.refreshCascades;
     this.refreshCascades = false;
     if (zoneMoved) this.updateProbePhases(frame);

@@ -29,6 +29,12 @@ def test_auto_benchmark_publishes_report(demo_url):
         assert timely["targetFrameIntervalMs"] == 16.7
         assert timely["jitterToleranceMs"] == 0.5
         assert timely["thresholdMs"] == 17.2
+        strict = report["onTimeFrameShareTarget60Strict"]
+        assert strict["thresholdMs"] == strict["targetFrameIntervalMs"] == 16.7
+        assert 0 <= strict["value"] <= timely["value"]
+        assert set(report["vsyncs"]) == {"1", "2", "3", "4+"}
+        assert all(0 <= share <= 1 for share in report["vsyncs"].values())
+        assert sum(report["vsyncs"].values()) == pytest.approx(1)
         intervals = report["frameIntervalMs"]
         assert 0 < intervals["p50"] <= intervals["p95"] <= intervals["p99"]
         assert intervals["source"].startswith("приблизительно")
@@ -59,6 +65,13 @@ def test_auto_benchmark_publishes_report(demo_url):
         for change in report["changes"]:
             assert 0 <= change["atMs"] <= 5000
             assert 0 <= change["step"] <= 4
+        pacing = report["initialPacingK"]
+        for change in report["pacingChanges"]:
+            assert 0 <= change["atMs"] <= 5000
+            assert change["k"] != pacing
+            pacing = change["k"]
+        assert report["pacingK"] == pacing
+        assert (pacing is None) == (report["preset"] == "potato")
         expected_canvas = {"width": 960, "height": 540, "dpr": 0.5} if report["qualityStep"] == 3 else {
             "width": 1920, "height": 1080, "dpr": 1
         }

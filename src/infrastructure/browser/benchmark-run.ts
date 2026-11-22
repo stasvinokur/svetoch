@@ -10,6 +10,69 @@ const SAMPLE_CAPACITY = 65536;
 const LONG_FRAME_MULTIPLIER = 1.25;
 const TARGET_60_FRAME_MS = 16.7;
 const TARGET_60_JITTER_MS = 0.5;
+const CADENCE_SOURCE = "приблизительно (CPU/интервал)";
+
+class BenchCadence {
+  readonly intervals: PercentileWindow;
+  private readonly cpu: PercentileWindow;
+  measuredMs = 0;
+  firstTime = Infinity;
+  lastTime = -Infinity;
+
+  constructor(capacity: number) {
+    this.intervals = new PercentileWindow(capacity);
+    this.cpu = new PercentileWindow(capacity);
+  }
+
+  record(intervalMs: number, cpuMs: number, time: number): void {
+    this.measuredMs += intervalMs;
+    this.intervals.push(intervalMs, time);
+    this.cpu.push(cpuMs, time);
+    this.firstTime = Math.min(this.firstTime, time);
+    this.lastTime = time;
+  }
+
+  private timelyShare(threshold: number): number | null {
+    const late = this.intervals.shareAbove(threshold);
+    return late === null ? null : 1 - late;
+  }
+
+  summarize(period: number) {
+    const intervals = this.intervals;
+    const count = intervals.count;
+    const upToOne = intervals.countBelow(period * 1.5);
+    const upToTwo = intervals.countBelow(period * 2.5);
+    const upToThree = intervals.countBelow(period * 3.5);
+    const withJitter = TARGET_60_FRAME_MS + TARGET_60_JITTER_MS;
+    return {
+      fps: this.measuredMs > 0 ? 1000 * count / this.measuredMs : null,
+      frameIntervalMs: {
+        source: CADENCE_SOURCE,
+        p50: intervals.percentile(0.50), p95: intervals.percentile(0.95), p99: intervals.percentile(0.99),
+      },
+      onTimeFrameShareTarget60: {
+        source: CADENCE_SOURCE,
+        value: this.timelyShare(withJitter),
+        targetFrameIntervalMs: TARGET_60_FRAME_MS,
+        jitterToleranceMs: TARGET_60_JITTER_MS,
+        thresholdMs: withJitter,
+      },
+      onTimeFrameShareTarget60Strict: {
+        source: CADENCE_SOURCE,
+        value: this.timelyShare(TARGET_60_FRAME_MS),
+        targetFrameIntervalMs: TARGET_60_FRAME_MS,
+        thresholdMs: TARGET_60_FRAME_MS,
+      },
+      vsyncs: count ? {
+        "1": upToOne / count,
+        "2": (upToTwo - upToOne) / count,
+        "3": (upToThree - upToTwo) / count,
+        "4+": (count - upToThree) / count,
+      } : null,
+      cpuP95Ms: { source: CADENCE_SOURCE, value: this.cpu.percentile(0.95) },
+    };
+  }
+}
 
 export function benchmarkBuildId(version: string, build?: { commit: string; entry: string }): string {
   return build ? `${build.commit}:${build.entry}` : `dev:${version}`;
@@ -21,10 +84,9 @@ interface BenchmarkScene {
 }
 
 export class BenchmarkRun {
-  private readonly frameIntervals = new PercentileWindow(SAMPLE_CAPACITY);
-  private readonly cpuTimes = new PercentileWindow(SAMPLE_CAPACITY);
+  private readonly cadence = new BenchCadence(SAMPLE_CAPACITY);
   private readonly emitterCounts: PercentileWindow | null;
-  private readonly zoneEmitters?: { samples: PercentileWindow; max: number }[];
+  private readonly zones;
   private zoneIndex = 0;
   private segmentStartMs = 0;
   private segmentEndMs: number;
@@ -37,21 +99,30 @@ export class BenchmarkRun {
   private previousElapsed = 0;
   private previousTime = NaN;
   private frameMs = NaN;
-  private measuredMs = 0;
   private initial!: QualityStep;
+  private initialPacingK: number | null = 1;
+  private pacingK: number | null = 1;
   private readonly changes: { atMs: number; preset: LightingPreset; step: QualityStep }[] = [];
+  private readonly pacingChanges: { atMs: number; k: number | null }[] = [];
   started = false;
 
   constructor(readonly seconds: number, private scene: BenchmarkScene, trackEmitters = false,
               private readonly route?: readonly RouteTourSegment[]) {
     this.emitterCounts = trackEmitters ? new PercentileWindow(SAMPLE_CAPACITY) : null;
-    this.zoneEmitters = route?.map(() => ({ samples: new PercentileWindow(SAMPLE_CAPACITY), max: 0 }));
+    this.zones = route?.map(({ seconds: zoneSeconds }) => {
+      const capacity = Math.ceil(SAMPLE_CAPACITY * zoneSeconds / seconds) + 1;
+      return {
+        cadence: new BenchCadence(capacity), gpu: new PercentileWindow(capacity),
+        emitters: new PercentileWindow(capacity), maxEmitters: 0, pacingK: null as number | null,
+      };
+    });
     this.segmentEndMs = (route?.[0]?.seconds ?? seconds) * 1000;
     this.warmupMs = Math.min(WARMUP_MS, (seconds - 1) * 1000);
   }
 
-  start(step: QualityStep): void {
+  start(step: QualityStep, pacingK: number | null = step === 4 ? null : 1): void {
     this.initial = step;
+    this.initialPacingK = this.pacingK = pacingK;
     this.started = true;
   }
 
@@ -102,77 +173,85 @@ export class BenchmarkRun {
       this.emitterCounts.push(emitters, this.elapsed);
       this.maxEmitters = Math.max(this.maxEmitters, emitters);
     }
-    const zone = this.zoneEmitters?.[this.zoneIndex];
+    const zone = this.zones?.[this.zoneIndex];
     if (zone) {
-      zone.samples.push(emitters, this.elapsed);
-      zone.max = Math.max(zone.max, emitters);
+      zone.emitters.push(emitters, this.elapsed);
+      zone.maxEmitters = Math.max(zone.maxEmitters, emitters);
+      zone.pacingK = this.pacingK;
     }
     if (this.previousElapsed < this.warmupMs || this.previousElapsed >= this.seconds * 1000 || !(this.frameMs > 0)) return;
-    this.measuredMs += this.frameMs;
-    this.frameIntervals.push(this.frameMs, this.elapsed);
-    this.cpuTimes.push(cpuMs, this.elapsed);
+    this.cadence.record(this.frameMs, cpuMs, this.previousTime);
+    zone?.cadence.record(this.frameMs, cpuMs, this.previousTime);
   }
+
+  /** Live GPU results arrive later, with the timestamp of the frame they measured. */
+  readonly recordGpu = (time: number, gpuMs: number): void => {
+    const zone = this.zones?.[this.zoneIndex];
+    if (zone && time >= zone.cadence.firstTime && time <= zone.cadence.lastTime) zone.gpu.push(gpuMs, time);
+  };
 
   recordChange(step: QualityStep): void {
     if (this.started) this.changes.push({ atMs: Math.round(this.elapsed), preset: QUALITY_STEPS[step], step });
   }
 
-  summarizeTour(zone: string, progress: number) {
+  recordPacingChange(k: number | null): void {
+    if (!this.started || this.completed || k === this.pacingK) return;
+    this.pacingK = k;
+    this.pacingChanges.push({ atMs: Math.round(this.elapsed), k });
+  }
+
+  summarizeTour(zone: string, progress: number, refresh: RefreshInterval) {
     return {
       zone: this.route ? "route" : zone, progress,
       emitters: { p50: this.emitterCounts?.percentile(0.5) ?? null, max: this.maxEmitters },
       ...(zone === "zone2" || this.route ? { chargedCrystals: { max: this.maxChargedCrystals } } : {}),
       ...(this.route ? {
-        zones: this.route.map(({ zone, fraction }, index) => ({
-          id: zone.definition.id, fraction,
-          emitters: { p50: this.zoneEmitters![index].samples.percentile(0.5), max: this.zoneEmitters![index].max },
-        })),
+        zones: this.route.map(({ zone, fraction }, index) => {
+          const stats = this.zones![index];
+          return {
+            id: zone.definition.id, fraction,
+            emitters: { p50: stats.emitters.percentile(0.5), max: stats.maxEmitters },
+            ...stats.cadence.summarize(refresh.value),
+            gpuFrameMs: {
+              source: stats.gpu.count ? "GPU-замер" : null,
+              p50: stats.gpu.percentile(0.5), p95: stats.gpu.percentile(0.95),
+            },
+            pacingK: stats.pacingK,
+          };
+        }),
         loading: { count: this.zoneIndex, excludedMs: this.excludedLoadingMs },
       } : {}),
     };
   }
 
   summarize(refresh: RefreshInterval) {
-    const source = "приблизительно (CPU/интервал)" as const;
-    const refreshSource = refresh.observed ? source : "приблизительно (предполагаемый период обновления)";
+    const refreshSource = refresh.observed ? CADENCE_SOURCE : "приблизительно (предполагаемый период обновления)";
     const target60ThresholdMs = LONG_FRAME_MULTIPLIER * Math.max(refresh.value, TARGET_60_FRAME_MS);
-    const onTimeThresholdMs = TARGET_60_FRAME_MS + TARGET_60_JITTER_MS;
-    const lateShare = this.frameIntervals.shareAbove(onTimeThresholdMs);
+    const { intervals, measuredMs } = this.cadence;
     return {
       durationSeconds: this.seconds,
       warmupSeconds: this.warmupMs / 1000,
-      sampleCount: this.frameIntervals.count,
-      measuredSeconds: this.measuredMs / 1000,
-      fps: this.measuredMs > 0 ? 1000 * this.frameIntervals.count / this.measuredMs : null,
-      refreshIntervalMs: { source, ...refresh },
-      frameIntervalMs: {
-        source,
-        p50: this.frameIntervals.percentile(0.50),
-        p95: this.frameIntervals.percentile(0.95),
-        p99: this.frameIntervals.percentile(0.99),
-      },
+      sampleCount: intervals.count,
+      measuredSeconds: measuredMs / 1000,
+      refreshIntervalMs: { source: CADENCE_SOURCE, ...refresh },
+      ...this.cadence.summarize(refresh.value),
       longFrameShare: {
         source: refreshSource,
-        value: this.frameIntervals.shareAbove(LONG_FRAME_MULTIPLIER * refresh.value),
+        value: intervals.shareAbove(LONG_FRAME_MULTIPLIER * refresh.value),
         thresholdMultiplier: LONG_FRAME_MULTIPLIER,
       },
       longFrameShareTarget60: {
         source: refreshSource,
-        value: this.frameIntervals.shareAbove(target60ThresholdMs),
+        value: intervals.shareAbove(target60ThresholdMs),
         thresholdMultiplier: LONG_FRAME_MULTIPLIER,
         targetFrameIntervalMs: TARGET_60_FRAME_MS,
         thresholdMs: target60ThresholdMs,
       },
-      onTimeFrameShareTarget60: {
-        source,
-        value: lateShare === null ? null : 1 - lateShare,
-        targetFrameIntervalMs: TARGET_60_FRAME_MS,
-        jitterToleranceMs: TARGET_60_JITTER_MS,
-        thresholdMs: onTimeThresholdMs,
-      },
-      cpuP95Ms: { source, value: this.cpuTimes.percentile(0.95) },
       initialPreset: QUALITY_STEPS[this.initial],
       changes: this.changes,
+      initialPacingK: this.initialPacingK,
+      pacingK: this.pacingK,
+      pacingChanges: this.pacingChanges,
     };
   }
 }

@@ -6,8 +6,12 @@ export class RafScheduler implements FrameScheduler {
   private onPauseChange: PauseCallback | undefined;
   private period = 0;
   private nextFrame = NaN;
+  private stride = 1;
+  private refreshesSinceFrame = Infinity;
 
   constructor(private readonly observeRaf?: FrameCallback) {}
+
+  setVsyncStride(k: number): void { this.stride = k; }
 
   setPotatoCap(enabled: boolean): void {
     this.period = enabled ? 1000 / 30 : 0;
@@ -28,6 +32,7 @@ export class RafScheduler implements FrameScheduler {
     this.onFrame = undefined;
     this.onPauseChange = undefined;
     this.nextFrame = NaN;
+    this.refreshesSinceFrame = Infinity;
   }
 
   private cancelFrame(): void {
@@ -41,6 +46,7 @@ export class RafScheduler implements FrameScheduler {
     if (paused) {
       this.cancelFrame();
       this.nextFrame = NaN;
+      this.refreshesSinceFrame = Infinity;
     } else if (this.requestId === undefined) {
       this.requestId = window.requestAnimationFrame(this.tick);
     }
@@ -59,7 +65,8 @@ export class RafScheduler implements FrameScheduler {
       if (time + 1 < this.nextFrame) return;
       const next = this.nextFrame + this.period;
       this.nextFrame = next > time ? next : time + this.period;
-    }
+    } else if (++this.refreshesSinceFrame < this.stride) return;
+    this.refreshesSinceFrame = 0;
     this.onFrame?.(time);
   };
 }

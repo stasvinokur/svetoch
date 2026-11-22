@@ -21,6 +21,7 @@ export interface QualityMetrics {
   readonly rafP95: number | null;
   readonly rafP99: number | null;
   readonly refreshMs: number;
+  readonly pacingK: number;
 }
 
 export interface QualityPrediction {
@@ -79,7 +80,8 @@ export function qualityPolicy(state: QualityState, m: QualityMetrics, now: numbe
   const usingGpu = gpuMs !== null;
   const over = step < 4 && (gpuMs === null ? !throttled && (m.frameP95 ?? 0) > 18.5 : gpuMs > 11);
   const rafLimit = m.refreshMs + Math.max(MIN_CADENCE_TOLERANCE_MS, m.refreshMs * 0.08);
-  const frameLimit = m.refreshMs + Math.max(MIN_CADENCE_TOLERANCE_MS, m.refreshMs * 0.1);
+  const pacedMs = m.refreshMs * m.pacingK;
+  const frameLimit = pacedMs + Math.max(MIN_CADENCE_TOLERANCE_MS, pacedMs * 0.1);
   const fallback = m.cpuP95 !== null && m.cpuP95 < 6 && m.rafP95 !== null
     && m.rafP95 <= rafLimit && m.frameP95 !== null
     && m.frameP95 <= (step === 4 ? 1000 / 30 + m.refreshMs : Math.min(18.5, frameLimit));

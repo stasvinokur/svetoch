@@ -13,6 +13,8 @@ export class BrowserFrameMetrics implements FrameMetrics {
   private refresh = DEFAULT_REFRESH_INTERVAL;
   cpuMs = 0;
 
+  constructor(private readonly onGpuSample?: (time: number, gpuMs: number) => void) {}
+
   readonly observeRaf = (time: number): void => {
     if (time > this.lastRaf) this.raf.push(time - this.lastRaf, time);
     this.lastRaf = time;
@@ -27,20 +29,27 @@ export class BrowserFrameMetrics implements FrameMetrics {
   }
 
   gpuRecorded(time: number, gpuMs: number): void {
+    if (!Number.isFinite(gpuMs) || gpuMs <= 0) return;
     this.gpu.push(gpuMs, time);
+    this.onGpuSample?.(time, gpuMs);
   }
 
   resetGpu(): void { this.gpu.clear(); }
 
   resetCadence(): void {
-    this.lastFrame = this.lastRaf = NaN;
-    this.frames.clear();
-    this.cpu.clear();
+    this.resetFrameCadence();
+    this.lastRaf = NaN;
     this.gpu.clear();
     this.raf.clear();
   }
 
-  snapshot(time: number, useGpu: boolean): QualityMetrics & {
+  resetFrameCadence(): void {
+    this.lastFrame = NaN;
+    this.frames.clear();
+    this.cpu.clear();
+  }
+
+  snapshot(time: number, useGpu: boolean, pacingK = 1): QualityMetrics & {
     frameP50: number | null; frameP99: number | null; refreshInterval: RefreshInterval;
   } {
     this.frames.expire(time);
@@ -58,6 +67,7 @@ export class BrowserFrameMetrics implements FrameMetrics {
       rafP95: this.raf.percentile(0.95),
       rafP99: this.raf.percentile(0.99),
       refreshMs: this.refresh.value,
+      pacingK,
       refreshInterval: this.refresh,
     };
   }

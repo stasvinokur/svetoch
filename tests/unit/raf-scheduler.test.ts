@@ -76,11 +76,32 @@ test("Potato renders one in four 120 Hz frames and observes all refreshes", () =
   const delivered: number[] = [];
   const scheduler = new RafScheduler((time) => raw.push(time));
   scheduler.setPotatoCap(true);
+  scheduler.setVsyncStride(3);
   scheduler.start((time) => delivered.push(time), () => {});
   const times = Array.from({ length: 12 }, (_, i) => 100 + i * (1000 / 120));
   for (const time of times) browser.frameAt(time);
 
   expect(raw).toEqual(times);
   expect(delivered).toEqual([times[0], times[4], times[8]]);
+  scheduler.stop();
+});
+
+test("paces renders at the configured stride while measuring every raw rAF", () => {
+  const browser = setup();
+  const metrics = new BrowserFrameMetrics();
+  const scheduler = new RafScheduler(metrics.observeRaf);
+  const rendered: number[] = [];
+  const period = 1000 / 144;
+  scheduler.start((time) => { rendered.push(time); metrics.rendered(time, 1); }, () => {});
+  for (let i = 0; i < 20; i++) browser.frameAt(i * period);
+  scheduler.setVsyncStride(2);
+  metrics.resetFrameCadence();
+  for (let i = 20; i < 26; i++) browser.frameAt(i * period);
+
+  expect(rendered.slice(-4)).toEqual([19, 21, 23, 25].map((i) => i * period));
+  expect(metrics.snapshot(26 * period, false, 2)).toMatchObject({
+    refreshInterval: { value: period, observed: true }, pacingK: 2,
+  });
+  expect(metrics.snapshot(26 * period, false).frameP95).toBeCloseTo(2 * period);
   scheduler.stop();
 });

@@ -37,6 +37,11 @@
 отрисовка лучей пробы работают с текстурами в адаптере WebGL2.
 [Интерфейс порта](../src/application/ports/renderer-debug.ts)
 
+`FramePacing` в `application/engine` выбирает делитель периода обновления.
+Порт `FrameScheduler.setVsyncStride(k)` передаёт в цикл каждый k-й rAF.
+Адаптер `RafScheduler` сообщает сырые таймстемпы для оценки частоты до
+пропуска вызовов. Для Potato адаптер использует отдельный потолок 30 FPS.
+
 ## Игровая зона
 
 `LoadZone` принимает порт `ZoneAssetLoader`, проверяет метаданные версии 1 и

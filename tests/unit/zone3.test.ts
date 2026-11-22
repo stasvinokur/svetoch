@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { InputAction, type InputState } from "@app/dto/input-state";
 import { RenderFrame } from "@app/dto/render-frame";
+import { DEFAULT_REFRESH_INTERVAL } from "@app/engine/refresh-interval";
 import { nextPlayableZone, parsePlayableZone, ZoneNavigation } from "@app/game/zone-navigation";
 import { ZoneScene } from "@app/game/zone-scene";
 import { ForgeScene } from "@app/game/forge-scene";
@@ -222,7 +223,7 @@ test("the eight-second tour follows the route, throws flares, and puts 48 sparks
   expect(scene.tourProgress).toBe(1);
   expect(scene.flares.count).toBeGreaterThan(0);
   expect(peakSparks).toBe(SPARK_LIMIT);
-  expect(run.summarizeTour("zone3", scene.tourProgress)).toEqual({
+  expect(run.summarizeTour("zone3", scene.tourProgress, DEFAULT_REFRESH_INTERVAL)).toEqual({
     zone: "zone3", progress: 1, emitters: { p50: 2, max: 51 },
   });
 });

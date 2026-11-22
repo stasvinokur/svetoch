@@ -57,6 +57,14 @@ export class PercentileWindow {
     return above / this.length;
   }
 
+  countBelow(threshold: number): number {
+    let below = 0;
+    for (let i = 0; i < this.length; i++) {
+      if (this.values[(this.head + i) % this.values.length] < threshold) below++;
+    }
+    return below;
+  }
+
   countBetween(min: number, max: number): number {
     let count = 0;
     for (let i = 0; i < this.length; i++) {

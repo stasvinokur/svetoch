@@ -17,6 +17,8 @@ import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
 
 export interface RadianceScene {
   readonly world: PixelWorld;
+  /** Permanent edits in this scene already invalidate lighting via lightRevision. */
+  readonly worldEditsUseLightRevision?: boolean;
   readonly materials: readonly Material[];
   readonly emitterCapacity: number;
   readonly outsideMaterial?: number;
@@ -326,7 +328,8 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     const gl = this.context.gl;
     try {
       const pipeline = new RcPipeline(gl, resources, shared, preset, config, byte, this.timer.current,
-        scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity, scene.openAir);
+        scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity, scene.openAir,
+        scene.worldEditsUseLightRevision);
       if (this.debugView) pipeline.prepareDebugViews();
       this.applyLightingOptions(pipeline);
       const error = gl.getError();

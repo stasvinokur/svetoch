@@ -5,6 +5,7 @@ import { AdaptiveQuality } from "@app/engine/adaptive-quality";
 import type { ApplyScriptCommands } from "@app/engine/apply-script-commands";
 import { CombinedInput } from "@app/engine/combined-input";
 import { FrameOrchestrator } from "@app/engine/frame-orchestrator";
+import { FramePacing } from "@app/engine/frame-pacing";
 import { GameSession, type SessionEvent } from "@app/engine/game-session";
 import { actionForCode } from "@app/engine/key-bindings";
 import { guessQuality, type CalibrationSamples } from "@app/engine/quality-calibration";
@@ -95,6 +96,7 @@ function renderScene(scene: ZoneScene | SandboxScene, readPlayerLight: boolean, 
   const zone = game?.zone;
   return {
     world: scene.world,
+    worldEditsUseLightRevision: game !== null,
     materials: zone?.materials ?? SANDBOX_MATERIALS,
     emitterCapacity: scene.emitterCapacity + extraCapacity,
     outsideMaterial: zone?.stone,
@@ -313,8 +315,9 @@ function startRadiance({
   const extraCapacity = sandbox && !recording ? XRAY_LIGHT_COUNT : 0;
   let frame = new RenderFrame(game?.spriteCapacity ?? 0, scene.emitterCapacity + extraCapacity, game?.crystals.entities.length);
   const clock = new PerformanceClock();
-  const metrics = new BrowserFrameMetrics();
+  const metrics = new BrowserFrameMetrics(bench?.recordGpu);
   const scheduler = new RafScheduler(metrics.observeRaf);
+  const pacing = new FramePacing();
   const renderer = new RadianceRenderer(context, canvas, renderScene(scene, game !== null && !recording, extraCapacity),
     QUALITY_STEPS[step], forceByte, metrics);
   step = presetStep(renderer.lightingPreset);
@@ -425,6 +428,7 @@ function startRadiance({
 
   function resetQualityAfterPause(): void {
     slowSince = undefined;
+    pacing.resetEvidence();
     metrics.resetCadence();
     renderer.resetGpuSamples();
     quality.startWindow(clock.now());
@@ -470,6 +474,7 @@ function startRadiance({
     size = canvasResolution(width, height, recording ? 1 : window.devicePixelRatio, QUALITY_STEPS[step], step === 3);
     if (size.width === canvas.width && size.height === canvas.height) return;
     slowSince = undefined;
+    pacing.resetEvidence();
     renderer.resize(size.width, size.height);
     metrics.resetCadence();
     renderer.resetGpuSamples();
@@ -489,6 +494,11 @@ function startRadiance({
   };
   function adoptQuality(next: QualityStep, byte: boolean): void {
     if (next !== step) bench?.recordChange(next);
+    if ((next === 4) !== (step === 4)) {
+      pacing.reset();
+      scheduler.setVsyncStride(pacing.k);
+      bench?.recordPacingChange(next === 4 ? null : pacing.k);
+    } else pacing.resetEvidence();
     if (byte !== forceByte) {
       calibrationSamples = {};
       if (session.autoQuality && !bench?.completed) prepared = false;
@@ -534,16 +544,18 @@ function startRadiance({
       selectAtStartup = false;
       prepared = true;
       quality.reset(step, clock.now());
-      if (bench && !bench.started) bench.start(step);
+      if (bench && !bench.started) bench.start(step, step === 4 ? null : pacing.k);
       bench?.resetFrameTime();
       syncLoop();
     }
   };
 
   const publish = (run: BenchmarkRun, refreshInterval: RefreshInterval) => {
+    const gpu = measureBenchmarkGpu(renderer, frame, game !== null);
+    renderer.pollTimers(); // The final sync readbacks make the queued live samples available.
     const report = {
       ...run.summarize(refreshInterval),
-      ...measureBenchmarkGpu(renderer, frame, game !== null),
+      ...gpu,
       browser,
       renderer: rendererName,
       mode: benchMode,
@@ -558,7 +570,7 @@ function startRadiance({
         lights: frame.emitterCount,
         lightsScope: "finalLightingRegion",
       } : { seed, lights: frame.emitterCount },
-      ...(game ? { tour: run.summarizeTour(game.zone.definition.id, game.tourProgress) } : {}),
+      ...(game ? { tour: run.summarizeTour(game.zone.definition.id, game.tourProgress, refreshInterval) } : {}),
       buildVersion,
       buildId,
     };
@@ -626,14 +638,24 @@ function startRadiance({
     const now = clock.now();
     const publishBenchmark = session.render && bench?.completed && !published;
     const snapshot = session.render || xray.isOpen
-      ? metrics.snapshot(now, renderer.timerReliability === "reliable") : null;
+      ? metrics.snapshot(now, renderer.timerReliability === "reliable", pacing.k) : null;
     if (touch && touchMode.active && prepared && session.gameInput && !session.zoneFinished
         && !xray.isOpen && isSlowOnPotato(QUALITY_STEPS[step], snapshot?.frameP50 ?? null)) {
       slowSince ??= now;
       if (now - slowSince >= 1500) touch.warnSlow();
     } else slowSince = undefined;
     if (publishBenchmark && snapshot) publish(bench, snapshot.refreshInterval);
-    if (prepared && !bench?.completed && session.quality && snapshot) {
+    let pacingChanged = false;
+    if (prepared && !bench?.completed && step !== 4 && session.calibration && snapshot) {
+      pacingChanged = pacing.observe(snapshot, now);
+      if (pacingChanged) {
+        scheduler.setVsyncStride(pacing.k);
+        bench?.recordPacingChange(pacing.k);
+        metrics.resetFrameCadence();
+        quality.startWindow(now);
+      }
+    } else pacing.resetEvidence();
+    if (prepared && !bench?.completed && session.quality && snapshot && !pacingChanged) {
       const higher = Math.max(0, step - 1) as QualityStep;
       quality.observe(snapshot, now, {
         pixels: canvas.width * canvas.height,
@@ -705,6 +727,7 @@ function startRadiance({
     const next = new ZoneScene(zone, player, input, seed, tourSeconds, creditsDuration);
     const nextFrame = new RenderFrame(next.spriteCapacity, next.emitterCapacity, next.crystals.entities.length);
     renderer.replaceScene(renderScene(next, !recording));
+    pacing.resetEvidence();
     scene = game = next;
     updateSession("zone-started");
     frame = nextFrame;
@@ -726,6 +749,7 @@ function startRadiance({
     const next = bench?.nextSegment;
     if (!next) return;
     try {
+      renderer.pollTimers();
       activateZone(next.zone, next.seconds);
       bench!.switchZone(game!);
       syncLoop();
@@ -954,6 +978,7 @@ function startRadiance({
     if (document.hidden) clearCursor();
     updateSession(document.hidden ? "tab-hidden" : "tab-visible");
     bench?.resetFrameTime();
+    pacing.resetEvidence();
     renderer.resetGpuSamples();
     metrics.resetCadence();
     if (legacyBenchmark) legacyBenchmark.setAvailable(session.render);

@@ -1,12 +1,15 @@
 import { expect, test } from "vitest";
 import { RenderFrame } from "@app/dto/render-frame";
 import { XRay } from "@app/engine/xray";
+import { ZoneScene } from "@app/game/zone-scene";
 import type { RendererState } from "@app/ports/renderer";
+import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { PixelWorld } from "@domain/engine/world/pixel-world";
 import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
 import { GlContext } from "@infra/webgl2/gl-context";
-import { RadianceRenderer } from "@infra/webgl2/radiance-renderer";
+import { RadianceRenderer, type RadianceScene } from "@infra/webgl2/radiance-renderer";
+import { config, loadMemoryZone, zoneFixture } from "./zone-helpers";
 
 class FakeGl {
   readonly liveBuffers = new Set<object>();
@@ -95,7 +98,7 @@ class FakeGl {
   }
 }
 
-function setup(preset: "high" | "medium" | "low" = "medium") {
+function setup(preset: LightingPreset = "medium", options: Partial<RadianceScene> = {}) {
   const gl = new FakeGl();
   const events = new EventTarget();
   const canvas = Object.assign(events, { getContext: () => gl.api, width: 640, height: 360 }) as unknown as HTMLCanvasElement;
@@ -106,12 +109,66 @@ function setup(preset: "high" | "medium" | "low" = "medium") {
     emitterCapacity: 8,
     spriteCapacity: 1,
     readPlayerLight: true,
+    ...options,
   };
   const renderer = new RadianceRenderer(context, canvas, scene, preset, false, new BrowserFrameMetrics());
   const states: RendererState[] = [];
   renderer.onStateChange((state) => states.push(state));
-  return { gl, canvas, context, renderer, states };
+  return { gl, canvas, context, renderer, states, world: scene.world };
 }
+
+test("Potato uploads animated terrain each frame and traces upper cascades every fourth frame", async () => {
+  const definition = zoneFixture();
+  const { width, height } = definition;
+  const zone = await loadMemoryZone({ ...definition, version: 1, materials: "material.png" },
+    width, height, new Uint8Array(width * height));
+  const game = new ZoneScene(zone, config, null, 0);
+  const { gl, renderer, world } = setup("potato", {
+    world: zone.world, materials: zone.materials, worldEditsUseLightRevision: true,
+    spriteCapacity: game.spriteCapacity, emitterCapacity: game.emitterCapacity,
+  });
+  const frame = new RenderFrame(game.spriteCapacity, game.emitterCapacity);
+  const draws = () => {
+    frame.clear();
+    game.buildFrame(frame, 1);
+    gl.draws = 0;
+    renderer.render(frame);
+    return gl.draws;
+  };
+  const full = draws();
+  const animated = [];
+  for (let i = 1; i <= 8; i++) {
+    world.fillRect(5, 5, 1, 1, i % 2);
+    animated.push(draws());
+    expect(world.dirty).toBeNull();
+  }
+  const near = animated[0];
+  expect(near).toBeLessThan(full);
+  expect(animated).toEqual([near, near, near, full, near, near, near, full]);
+
+  game.applyScriptCommand({ type: "fill", x: 6, y: 6, width: 2, height: 2, material: zone.stone });
+  expect(draws()).toBe(full);
+  expect(draws()).toBe(near);
+  game.applyScriptCommand({ type: "dig", x: 7, y: 7, radius: 2 });
+  expect(draws()).toBe(full);
+  expect(draws()).toBe(full); // The regular fourth-frame update.
+  renderer.setMaterial(zone.stone, { r: 1, g: 0, b: 0 }, null);
+  expect(draws()).toBe(full);
+});
+
+test("Potato traces all cascades in the same frame as a sandbox brush edit", () => {
+  const { gl, renderer, world } = setup("potato");
+  const frame = new RenderFrame(1, 8);
+  renderer.render(frame);
+  const full = gl.draws;
+  gl.draws = 0;
+  renderer.render(frame);
+  expect(gl.draws).toBeLessThan(full);
+  world.paint(5, 5, 2, 1);
+  gl.draws = 0;
+  renderer.render(frame);
+  expect(gl.draws).toBe(full);
+});
 
 test("switching presets reuses the map, sprite atlas and compatible programs", () => {
   const { gl, renderer } = setup();
