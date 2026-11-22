@@ -248,6 +248,13 @@ def test_credits_escapes_markup_and_links_only_web_urls():
     assert page.count("<a ") == 1
 
 
+def test_credits_drop_maintainer_comments():
+    page = credits_html("## Шрифты\n<!-- TODO(task-22): ники\nтестеров -->\nInter\n")
+    assert "TODO" not in page
+    assert "тестеров" not in page
+    assert "## Шрифты\nInter\n" in page
+
+
 def test_real_dist_packages_release_credits(tmp_path):
     dist = PROJECT / "dist"
     if not (dist / ".vite" / "manifest.json").is_file():

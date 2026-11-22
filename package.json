@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.core.json",
     "test": "vitest run",
     "e2e": "uv run --frozen pytest tests/e2e",
-    "check": "pnpm typecheck && pnpm test && pnpm build && uv run --frozen pytest && uv run --frozen tools/check_boundaries.py && uv run --frozen tools/privacy_check.py"
+    "check": "pnpm typecheck && pnpm test && pnpm build && uv run --frozen pytest && uv run --frozen tools/check_boundaries.py && uv run --frozen tools/privacy_check.py && uv run --frozen tools/check_links.py"
   },
   "devDependencies": {
     "pyodide": "314.0.8",

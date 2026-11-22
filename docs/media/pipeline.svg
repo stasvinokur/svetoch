@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="574" viewBox="0 0 960 574" role="img" aria-labelledby="title desc">
+  <title id="title">Конвейер освещения «Светоча» в WebGL2</title>
+  <desc id="desc">P1–P2 строят буферы сцены, P3–P5 вычисляют поле расстояний, P6–P8 строят каскады и освещённость, P9–P11 выводят кадр. Освещённость предыдущего кадра возвращается в P6 для отскока. P12 асинхронно читает локальные пробы P8 для звука и кристаллов.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#a5bbd6"/>
+    </marker>
+    <marker id="history-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#f2bc68"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #f2f6fa; }
+      .band { fill: #182535; stroke: #2b3d51; }
+      .node { fill: #25374b; stroke: #526981; }
+      .group { font-size: 15px; font-weight: 700; fill: #a7dcff; }
+      .pass { font-size: 16px; font-weight: 700; }
+      .note { font-size: 13px; fill: #d2deec; }
+      .edge { font-size: 12px; fill: #d2deec; }
+      .flow, .history { fill: none; stroke: #a5bbd6; stroke-width: 1.6; marker-end: url(#arrow); }
+      .history { stroke: #f2bc68; stroke-dasharray: 5 4; marker-end: url(#history-arrow); }
+      .history-label { font-size: 13px; fill: #f2bc68; }
+    </style>
+  </defs>
+
+  <rect width="960" height="574" rx="18" fill="#101923"/>
+  <g class="band">
+    <rect x="24" y="20" width="912" height="96" rx="12"/>
+    <rect x="24" y="130" width="912" height="96" rx="12"/>
+    <rect x="24" y="256" width="912" height="96" rx="12"/>
+    <rect x="24" y="366" width="912" height="96" rx="12"/>
+    <rect x="24" y="476" width="912" height="78" rx="12"/>
+  </g>
+
+  <g class="group">
+    <text x="40" y="43">Сцена</text>
+    <text x="40" y="153">Поле расстояний</text>
+    <text x="40" y="279">Каскады</text>
+    <text x="40" y="389">Вывод</text>
+    <text x="40" y="501">Асинхронное чтение</text>
+  </g>
+
+  <g class="node">
+    <rect x="124" y="54" width="190" height="48" rx="7"/>
+    <rect x="624" y="54" width="190" height="48" rx="7"/>
+
+    <rect x="624" y="164" width="190" height="48" rx="7"/>
+    <rect x="374" y="164" width="190" height="48" rx="7"/>
+    <rect x="124" y="164" width="190" height="48" rx="7"/>
+
+    <rect x="124" y="290" width="190" height="48" rx="7"/>
+    <rect x="374" y="290" width="190" height="48" rx="7"/>
+    <rect x="624" y="290" width="190" height="48" rx="7"/>
+
+    <rect x="624" y="400" width="190" height="48" rx="7"/>
+    <rect x="374" y="400" width="190" height="48" rx="7"/>
+    <rect x="124" y="400" width="190" height="48" rx="7"/>
+
+    <rect x="624" y="493" width="190" height="48" rx="7"/>
+  </g>
+
+  <g class="flow">
+    <path d="M314 78 H624"/>
+    <path d="M719 102 V164"/>
+    <path d="M624 188 H564"/>
+    <path d="M374 188 H314"/>
+    <path d="M219 212 V290"/>
+    <path d="M314 314 H374"/>
+    <path d="M564 314 H624"/>
+    <path d="M719 338 V400"/>
+    <path d="M624 424 H564"/>
+    <path d="M374 424 H314"/>
+    <path d="M170 448 V506"/>
+    <path d="M814 322 H857 V517 H814"/>
+    <path d="M624 517 H536"/>
+  </g>
+  <path class="history" d="M814 306 H894 V241 H281 V290"/>
+
+  <g class="edge" text-anchor="middle">
+    <text x="469" y="70">альбедо · геометрия · HDR-эмиссия</text>
+    <text x="762" y="125">окклюзия</text>
+    <text x="594" y="181">семена</text>
+    <text x="344" y="181">JFA</text>
+    <text x="196" y="244">SDF</text>
+    <text x="344" y="307">атлас</text>
+    <text x="594" y="307">радианс</text>
+    <text x="638" y="358">средняя освещённость</text>
+    <text x="593" y="417">HDR</text>
+    <text x="343" y="417">HDR</text>
+    <text x="849" y="484" text-anchor="end">пробы P8</text>
+  </g>
+  <text class="history-label" x="469" y="235" text-anchor="middle">irradiance прошлого кадра → отскок в P6</text>
+
+  <g class="pass">
+    <text x="137" y="74">P1 scene_mrt</text>
+    <text x="637" y="74">P2 emissive_add</text>
+
+    <text x="637" y="184">P3 jfa_seed</text>
+    <text x="387" y="184">P4 jfa_jump</text>
+    <text x="137" y="184">P5 sdf</text>
+
+    <text x="137" y="310">P6 rc_trace</text>
+    <text x="387" y="310">P7 rc_merge</text>
+    <text x="637" y="310">P8 irr_mean</text>
+
+    <text x="637" y="420">P9 lighting</text>
+    <text x="387" y="420">P10 sprites</text>
+    <text x="137" y="420">P11 post</text>
+
+    <text x="637" y="513">P12 probe</text>
+  </g>
+
+  <g class="note">
+    <text x="137" y="92">R8-карта и палитра → MRT</text>
+    <text x="637" y="92">диски излучателей → MRT</text>
+
+    <text x="637" y="202">границы окклюдеров</text>
+    <text x="387" y="202">ближайшее семя</text>
+    <text x="137" y="202">знаковое расстояние</text>
+
+    <text x="137" y="328">SDF, буферы P2, окружение</text>
+    <text x="387" y="328">дальний свет в ближний</text>
+    <text x="637" y="328">среднее и 4 направления c0</text>
+
+    <text x="637" y="438">свет, SDF и буферы P2</text>
+    <text x="387" y="438">нормали × направления c0</text>
+    <text x="137" y="438">кроп, апскейл, sRGB</text>
+
+    <text x="637" y="531">PBO + fence</text>
+    <text x="170" y="523" text-anchor="middle">canvas</text>
+    <text x="521" y="522" text-anchor="end">звук, заряд кристаллов</text>
+  </g>
+</svg>

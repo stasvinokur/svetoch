@@ -28,6 +28,7 @@ PYODIDE_DIRECTORY = re.compile(r"py/[0-9]+\.[0-9]+\.[0-9]+")
 BOOTSTRAP_FILES = {"index.html", "version.json"}
 ROOT_FILES = BOOTSTRAP_FILES | {"license.html", "credits.html"}
 MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s()]+)\)")
+HTML_COMMENT = re.compile(r"<!--.*?-->\n?", re.DOTALL)
 VITE_MANIFEST = ".vite/manifest.json"
 NAME = re.compile(r"[a-z0-9_-][a-z0-9._-]*")
 HASHED_NAME = re.compile(r".+[-.][a-f0-9]{8,}(?:\.[a-z0-9]+)+")
@@ -315,6 +316,8 @@ def json_bytes(data: object) -> bytes:
 
 
 def credits_html(markdown: str) -> str:
+    # HTML comments in CREDITS.md are notes for maintainers, not text for players.
+    markdown = HTML_COMMENT.sub("", markdown)
     parts = ['<!doctype html><html lang="ru"><meta charset="utf-8"><title>Атрибуция</title>',
              '<pre style="white-space: pre-wrap">']
     offset = 0

@@ -4,7 +4,7 @@
 - Pyodide — MPL-2.0. [Проект и лицензия](https://github.com/pyodide/pyodide/blob/main/LICENSE)
 - CPython — PSF License. [Лицензия Python](https://docs.python.org/3/license.html)
 - Radiance Cascades — метод Sannikov. Ringing и билинейную коррекцию описали Osborne и Sannikov. [Исходное описание метода](https://github.com/Raikiri/RadianceCascadesPaper/blob/main/out_latexmk2/RadianceCascades.pdf), [arXiv 2408.14425](https://arxiv.org/abs/2408.14425)
-- Туториал по Radiance Cascades (MIT) послужил источником идей для шейдеров. [jason.today/rc](https://jason.today/rc)
+- Туториал по Radiance Cascades (MIT) послужил источником идей GLSL. Хост-код туториала в проекте отсутствует. [jason.today/rc](https://jason.today/rc)
 
 ## Шрифты
 
@@ -15,3 +15,9 @@
 - **JetBrains Mono** — Copyright 2020 The JetBrains Mono Project Authors ([github.com/JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono)).
 
 Файлы взяты из пакетов [Fontsource](https://fontsource.org/) 5.3.0 (подмножества latin и cyrillic) без изменений.
+
+<!-- TODO(task-22): раздел «## Тестеры» с никами тестеров беты (только с их согласия) -->
+
+## Инструменты разработки
+
+Claude (Anthropic) — планирование и ревью. Codex (OpenAI) — реализация и аудит. Suno — генерация музыки. Кто что делал — в README, раздел «Как сделано: люди и ИИ».
