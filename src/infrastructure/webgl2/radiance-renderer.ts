@@ -11,6 +11,7 @@ import type { GlContext } from "./gl-context";
 import { BASE_PASS_NAMES, GpuPassTimer } from "./gpu-pass-timer";
 import { describePasses } from "./rc/benchmark-report";
 import { PROBE_READBACK_FRAMES, RcPipeline } from "./rc/rc-pipeline";
+import { registerRcPrograms } from "./rc/rc-programs";
 import { RcSceneResources } from "./rc/rc-scene-resources";
 import { IncompleteFramebuffer } from "./rc/rc-resources";
 import { type RegisteredResource, ResourceRegistry } from "./resource-registry";
@@ -60,6 +61,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     private preset: LightingPreset,
     private forceByte: boolean,
     metrics: FrameMetrics,
+    private readonly programs = registerRcPrograms(context),
   ) {
     this.cascadeConfig = CascadeConfig.forPreset(preset);
     this.colors = new Array<LinearColor | null>(scene.materials.length).fill(null);
@@ -164,18 +166,25 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     else destination.fill(0);
   }
 
-  replaceScene(scene: RadianceScene): void {
+  replaceScene(scene: RadianceScene, frame?: RenderFrame): void {
     if (!this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
     const colors = new Array<LinearColor | null>(scene.materials.length).fill(null);
     const glows = colors.slice();
     const replacement = this.registerScene(scene, colors, glows);
+    try {
+      const pipeline = replacement.current!.pipeline;
+      pipeline.setLightingOptions(this.debugBounce, undefined, this.amortize, undefined);
+      if (frame) pipeline.warmUp(frame);
+    } catch (error) {
+      replacement.release();
+      throw error;
+    }
     this.resources?.release();
     this.resources = replacement;
     this.scene = scene;
     this.colors = colors;
     this.glows = glows;
     this.sky = this.scriptBounce = undefined;
-    this.applyLightingOptions();
     this.resetGpuSamples();
     this.resetSyncTimings();
   }
@@ -196,13 +205,19 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     return pipeline ? (pipeline.byteFormat ? "RGBA8" : "RGBA16F") : null;
   }
 
-  configure(preset: LightingPreset, forceByte: boolean): void {
+  configure(preset: LightingPreset, forceByte: boolean, frame?: RenderFrame): void {
     if (preset === this.preset && forceByte === this.forceByte) return;
     const current = this.resources?.current;
     if (!current || !this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
     const config = preset === this.preset ? this.cascadeConfig : CascadeConfig.forPreset(preset);
     // The old graph remains usable if allocation of the new targets fails.
     const replacement = this.createPipeline(this.scene, current.shared, preset, config, forceByte);
+    try {
+      if (frame) replacement.warmUp(frame);
+    } catch (error) {
+      replacement.destroy();
+      throw error;
+    }
     current.pipeline.destroy();
     current.pipeline = replacement;
     this.preset = preset;
@@ -242,6 +257,8 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
       this.context.fail(error);
     }
   }
+
+  warmUp(frame: RenderFrame): void { this.activePipeline.warmUp(frame); }
 
   private get pipeline(): RcPipeline | null { return this.resources?.current?.pipeline ?? null; }
 
@@ -327,7 +344,7 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     const resources = new ResourceRegistry();
     const gl = this.context.gl;
     try {
-      const pipeline = new RcPipeline(gl, resources, shared, preset, config, byte, this.timer.current,
+      const pipeline = new RcPipeline(gl, resources, shared, this.programs.current!.cache, preset, config, byte, this.timer.current,
         scene.outsideMaterial ?? 0, scene.liquidMaterial, scene.readPlayerLight, scene.probeCapacity, scene.openAir,
         scene.worldEditsUseLightRevision);
       if (this.debugView) pipeline.prepareDebugViews();

@@ -39,6 +39,13 @@ def test_auto_benchmark_publishes_report(demo_url):
         assert 0 < intervals["p50"] <= intervals["p95"] <= intervals["p99"]
         assert intervals["source"].startswith("приблизительно")
         assert report["refreshIntervalMs"]["value"] > 0
+        long_frames = report["longFrames"]
+        assert isinstance(long_frames, list) and len(long_frames) <= 64
+        for frame in long_frames:
+            # `?bench=auto` without `sandbox` tours the first game zone.
+            assert frame["zone"] == report["scene"]["id"]
+            assert 0 <= frame["atMs"] < 5000
+            assert frame["durationMs"] >= 2.5 * report["refreshIntervalMs"]["value"]
         assert 0 <= report["longFrameShare"]["value"] <= 1
         assert report["longFrameShare"]["thresholdMultiplier"] == 1.25
         target60 = report["longFrameShareTarget60"]

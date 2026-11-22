@@ -48,6 +48,7 @@ import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer, type RadianceScene } from "@infra/webgl2/radiance-renderer";
 import { measureBenchmarkGpu } from "@infra/webgl2/rc/benchmark-report";
 import { QualityCalibrator } from "@infra/webgl2/rc/quality-calibrator";
+import { prepareRcPrograms } from "@infra/webgl2/rc/rc-programs";
 import { SyncBenchmark } from "@infra/webgl2/rc/sync-benchmark";
 import { WebglRenderer } from "@infra/webgl2/webgl-renderer";
 import { CreditsOverlay } from "@ui/credits/credits-overlay";
@@ -252,11 +253,12 @@ interface RadianceStartup {
   readonly buildVersion: string;
   readonly displayVersion: string;
   readonly buildId: string;
+  readonly programs: Awaited<ReturnType<typeof prepareRcPrograms>>;
 }
 
 function startRadiance({
   screen, context, params, zone, audio, title, route, session, syncSessionAudio, touchMode, startup,
-  buildVersion, displayVersion, buildId,
+  buildVersion, displayVersion, buildId, programs,
 }: RadianceStartup): void {
   const { canvas } = screen;
   const rendererName = context.capabilities.renderer;
@@ -319,7 +321,7 @@ function startRadiance({
   const scheduler = new RafScheduler(metrics.observeRaf);
   const pacing = new FramePacing();
   const renderer = new RadianceRenderer(context, canvas, renderScene(scene, game !== null && !recording, extraCapacity),
-    QUALITY_STEPS[step], forceByte, metrics);
+    QUALITY_STEPS[step], forceByte, metrics, programs);
   step = presetStep(renderer.lightingPreset);
   forceByte = renderer.forcedByte;
   let formatSelection: GameFormat = forceByte ? "rgba8" : "auto";
@@ -488,7 +490,7 @@ function startRadiance({
   const applyStep = (next: QualityStep, byte: boolean): boolean => {
     if (next === step && byte === forceByte) return true;
     try {
-      renderer.configure(QUALITY_STEPS[next], byte);
+      renderer.configure(QUALITY_STEPS[next], byte, frame);
     } catch (error) {
       console.warn(error);
       return false;
@@ -558,7 +560,7 @@ function startRadiance({
     const gpu = measureBenchmarkGpu(renderer, frame, game !== null);
     renderer.pollTimers(); // The final sync readbacks make the queued live samples available.
     const report = {
-      ...run.summarize(refreshInterval),
+      ...run.summarize(refreshInterval, game?.zone.definition.id),
       ...gpu,
       browser,
       renderer: rendererName,
@@ -760,7 +762,8 @@ function startRadiance({
   function activateZone(zone: LoadedZone, tourSeconds = 0): void {
     const next = new ZoneScene(zone, player, input, seed, tourSeconds, creditsDuration);
     const nextFrame = new RenderFrame(next.spriteCapacity, next.emitterCapacity, next.crystals.entities.length);
-    renderer.replaceScene(renderScene(next, !recording));
+    next.buildFrame(nextFrame, 1);
+    renderer.replaceScene(renderScene(next, !recording), nextFrame);
     pacing.resetEvidence();
     scene = game = next;
     updateSession("zone-started");
@@ -1063,6 +1066,16 @@ function startRadiance({
       }
       syncFormatSettings();
       if (!legacySync && !bench?.started && !hasFrame) prepared = false;
+      if (!hasFrame && context.canRender) {
+        frame.clear();
+        buildLiveFrame(frame, 1);
+        try {
+          renderer.warmUp(frame);
+        } catch (error) {
+          context.fail(error);
+          return;
+        }
+      }
     }
     if (legacyBenchmark) legacyBenchmark.setAvailable(session.render);
     else syncLoop();
@@ -1198,6 +1211,15 @@ function initialize(startup: StartupGuard): void {
   syncSessionAudio();
   startup.stop = () => { title?.dismiss(); audio?.pause(); };
 
+  async function loadInitialZone() {
+    const route = hasZone && benchMode === "auto" && params.get("zone") === "route"
+      ? planRouteTour(await Promise.all(PLAYABLE_ZONES.map(loadPlayableZone)),
+        readInteger(params, "seconds", 60, 1, 60))
+      : undefined;
+    const zone = route?.[0].zone ?? (hasZone ? await loadPlayableZone(parsePlayableZone(params.get("zone"))) : null);
+    return { zone, route };
+  }
+
   async function start(context: GlContext): Promise<void> {
     let loadingZone = hasZone;
     const onVisibility = (): void => {
@@ -1211,17 +1233,14 @@ function initialize(startup: StartupGuard): void {
       syncSessionAudio();
     });
     try {
-      const route = loadingZone && benchMode === "auto" && params.get("zone") === "route"
-        ? planRouteTour(await Promise.all(PLAYABLE_ZONES.map(loadPlayableZone)),
-          readInteger(params, "seconds", 60, 1, 60))
-        : undefined;
-      const zone = route?.[0].zone ?? (loadingZone
-        ? await loadPlayableZone(parsePlayableZone(params.get("zone"))) : null);
+      const [{ zone, route }, programs] = await Promise.all([
+        loadInitialZone(), core ? undefined : prepareRcPrograms(context, hasZone),
+      ]);
       if (startup.failed) return;
       loadingZone = false;
       if (core) startCore(screen, context, startup);
       else startRadiance({ screen, context, params, zone, audio, title, route, session, syncSessionAudio,
-        touchMode, startup, buildVersion, displayVersion, buildId });
+        touchMode, startup, buildVersion, displayVersion, buildId, programs });
       if (!title?.visible && context.canRender) screen.canvas.focus({ preventScroll: true });
       if (params.get("lose") === "1") context.debugLoseContext();
     } catch (error) {

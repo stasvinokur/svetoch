@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from playwright.sync_api import expect
 
@@ -150,8 +152,17 @@ def test_dawn_benchmark_reports_the_completed_tour(demo_url, gi_page, zone):
     assert tour["zone"] == zone
     assert tour["progress"] == 1
     assert tour["emitters"]["max"] >= tour["emitters"]["p50"]
+    long_frames = report["longFrames"]
+    zones = ["zone1", "zone2", "zone3", "zone4"] if zone == "route" else [zone]
+    assert isinstance(long_frames, list) and len(long_frames) <= 64
+    for frame in long_frames:
+        assert frame["zone"] in zones
+        assert 0 <= frame["atMs"] < 8000
+        assert frame["durationMs"] >= 2.5 * report["refreshIntervalMs"]["value"]
+    assert long_frames == sorted(long_frames, key=lambda frame: (zones.index(frame["zone"]), frame["atMs"]))
+    assert json.loads(page.get_by_label("JSON в одну строку").input_value())["longFrames"] == long_frames
     if zone == "route":
-        assert [segment["id"] for segment in tour["zones"]] == ["zone1", "zone2", "zone3", "zone4"]
+        assert [segment["id"] for segment in tour["zones"]] == zones
         assert sum(segment["fraction"] for segment in tour["zones"]) == pytest.approx(1)
         assert all(segment["emitters"]["max"] >= segment["emitters"]["p50"] for segment in tour["zones"])
         assert all(segment["pacingK"] is None for segment in tour["zones"])

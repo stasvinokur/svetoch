@@ -7,6 +7,8 @@ import type { LightingPreset } from "@domain/engine/lighting/cascade-config";
 
 const WARMUP_MS = 3000;
 const SAMPLE_CAPACITY = 65536;
+const LONG_FRAME_CAPACITY = 64;
+const THREE_VSYNC_THRESHOLD = 2.5;
 const LONG_FRAME_MULTIPLIER = 1.25;
 const TARGET_60_FRAME_MS = 16.7;
 const TARGET_60_JITTER_MS = 0.5;
@@ -41,7 +43,7 @@ class BenchCadence {
     const intervals = this.intervals;
     const count = intervals.count;
     const upToOne = intervals.countBelow(period * 1.5);
-    const upToTwo = intervals.countBelow(period * 2.5);
+    const upToTwo = intervals.countBelow(period * THREE_VSYNC_THRESHOLD);
     const upToThree = intervals.countBelow(period * 3.5);
     const withJitter = TARGET_60_FRAME_MS + TARGET_60_JITTER_MS;
     return {
@@ -74,6 +76,47 @@ class BenchCadence {
   }
 }
 
+class LongFrames {
+  private readonly zoneIndices = new Uint8Array(LONG_FRAME_CAPACITY);
+  private readonly starts = new Float64Array(LONG_FRAME_CAPACITY);
+  private readonly durations = new Float64Array(LONG_FRAME_CAPACITY);
+  private count = 0;
+  private shortest = 0;
+
+  record(zoneIndex: number, atMs: number, durationMs: number): void {
+    const full = this.count === LONG_FRAME_CAPACITY;
+    if (full && durationMs <= this.durations[this.shortest]) return;
+    const index = full ? this.shortest : this.count++;
+    this.zoneIndices[index] = zoneIndex;
+    this.starts[index] = atMs;
+    this.durations[index] = durationMs;
+    if (this.count === LONG_FRAME_CAPACITY) {
+      // Prefer the earlier interval when several have the same duration.
+      for (let i = 0; i < this.count; i++) {
+        const shortest = this.shortest;
+        if (this.durations[i] < this.durations[shortest] || (this.durations[i] === this.durations[shortest]
+          && (this.zoneIndices[i] - this.zoneIndices[shortest] || this.starts[i] - this.starts[shortest]) > 0)) {
+          this.shortest = i;
+        }
+      }
+    }
+  }
+
+  summarize(period: number, zone: string, route?: readonly RouteTourSegment[]) {
+    const threshold = period * THREE_VSYNC_THRESHOLD;
+    const indices: number[] = [];
+    for (let i = 0; i < this.count; i++) {
+      if (this.durations[i] >= threshold) indices.push(i);
+    }
+    indices.sort((a, b) => this.zoneIndices[a] - this.zoneIndices[b] || this.starts[a] - this.starts[b]);
+    return indices.map((i) => ({
+      zone: route?.[this.zoneIndices[i]].zone.definition.id ?? zone,
+      atMs: this.starts[i],
+      durationMs: this.durations[i],
+    }));
+  }
+}
+
 export function benchmarkBuildId(version: string, build?: { commit: string; entry: string }): string {
   return build ? `${build.commit}:${build.entry}` : `dev:${version}`;
 }
@@ -85,6 +128,7 @@ interface BenchmarkScene {
 
 export class BenchmarkRun {
   private readonly cadence = new BenchCadence(SAMPLE_CAPACITY);
+  private readonly longFrames = new LongFrames();
   private readonly emitterCounts: PercentileWindow | null;
   private readonly zones;
   private zoneIndex = 0;
@@ -179,7 +223,9 @@ export class BenchmarkRun {
       zone.maxEmitters = Math.max(zone.maxEmitters, emitters);
       zone.pacingK = this.pacingK;
     }
-    if (this.previousElapsed < this.warmupMs || this.previousElapsed >= this.seconds * 1000 || !(this.frameMs > 0)) return;
+    if (this.previousElapsed >= this.seconds * 1000 || !(this.frameMs > 0)) return;
+    this.longFrames.record(this.zoneIndex, this.previousElapsed - this.segmentStartMs, this.frameMs);
+    if (this.previousElapsed < this.warmupMs) return;
     this.cadence.record(this.frameMs, cpuMs, this.previousTime);
     zone?.cadence.record(this.frameMs, cpuMs, this.previousTime);
   }
@@ -224,7 +270,7 @@ export class BenchmarkRun {
     };
   }
 
-  summarize(refresh: RefreshInterval) {
+  summarize(refresh: RefreshInterval, zone = "sandbox") {
     const refreshSource = refresh.observed ? CADENCE_SOURCE : "приблизительно (предполагаемый период обновления)";
     const target60ThresholdMs = LONG_FRAME_MULTIPLIER * Math.max(refresh.value, TARGET_60_FRAME_MS);
     const { intervals, measuredMs } = this.cadence;
@@ -235,6 +281,7 @@ export class BenchmarkRun {
       measuredSeconds: measuredMs / 1000,
       refreshIntervalMs: { source: CADENCE_SOURCE, ...refresh },
       ...this.cadence.summarize(refresh.value),
+      longFrames: this.longFrames.summarize(refresh.value, zone, this.route),
       longFrameShare: {
         source: refreshSource,
         value: intervals.shareAbove(LONG_FRAME_MULTIPLIER * refresh.value),

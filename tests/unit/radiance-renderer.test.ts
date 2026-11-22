@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { RenderFrame } from "@app/dto/render-frame";
 import { XRay } from "@app/engine/xray";
 import { ZoneScene } from "@app/game/zone-scene";
@@ -9,7 +9,10 @@ import { SANDBOX_MATERIALS } from "@domain/game/sandbox-materials";
 import { BrowserFrameMetrics } from "@infra/browser/browser-frame-metrics";
 import { GlContext } from "@infra/webgl2/gl-context";
 import { RadianceRenderer, type RadianceScene } from "@infra/webgl2/radiance-renderer";
+import { prepareRcPrograms } from "@infra/webgl2/rc/rc-programs";
 import { config, loadMemoryZone, zoneFixture } from "./zone-helpers";
+
+interface FakeProgram { sources: string[] }
 
 class FakeGl {
   readonly liveBuffers = new Set<object>();
@@ -17,19 +20,26 @@ class FakeGl {
   readonly liveFramebuffers = new Set<object>();
   readonly livePrograms = new Set<object>();
   readonly uploads: number[][] = [];
+  readonly commands: string[] = [];
   programs = 0;
   draws = 0;
+  parallel = false;
+  compilationComplete = false;
+  completionChecks = 0;
+  linkStatusChecks = 0;
   lost = false;
   maxAllocationWidth = Infinity;
   framebuffersBeforeFailure = Infinity;
   rejectDebug = false;
   private rejectedTarget = false;
   private readonly constants = new Map<string, number>();
+  private activeProgram: FakeProgram | null = null;
 
   private readonly handle = () => ({});
 
   readonly api = new Proxy<Record<string, unknown>>({
-    getExtension: () => null,
+    getExtension: (name: string) => this.parallel && name === "KHR_parallel_shader_compile"
+      ? { COMPLETION_STATUS_KHR: this.constant("COMPLETION_STATUS_KHR") } : null,
     getParameter: () => 4096,
     getError: () => this.constant("NO_ERROR"),
     isContextLost: () => this.lost,
@@ -67,14 +77,34 @@ class FakeGl {
     getShaderInfoLog: () => "debug unavailable",
     createProgram: () => {
       this.programs++;
-      const handle = this.handle();
+      const handle: FakeProgram = { sources: [] };
       this.livePrograms.add(handle);
       return handle;
     },
     deleteProgram: (handle: object) => this.livePrograms.delete(handle),
-    getProgramParameter: () => true,
+    attachShader: (program: FakeProgram, shader: { source: string }) => { program.sources.push(shader.source); },
+    getProgramParameter: (program: FakeProgram, status: number) => {
+      if (status === this.constant("COMPLETION_STATUS_KHR")) {
+        this.completionChecks++;
+        return this.compilationComplete;
+      }
+      this.linkStatusChecks++;
+      return !this.rejectDebug || !program.sources.some((source) => source.includes("uMode"));
+    },
     getUniformLocation: this.handle,
-    drawArrays: () => { this.draws++; },
+    useProgram: (program: FakeProgram) => { this.activeProgram = program; },
+    drawArrays: () => {
+      this.draws++;
+      const fragment = this.activeProgram?.sources[1] ?? "";
+      this.commands.push(fragment.includes("uniform bool uBounce") ? "trace"
+        : fragment.includes("uPoints[MAX_POINTS]") ? "probe" : "draw");
+    },
+    drawArraysInstanced: () => {
+      this.commands.push(this.activeProgram?.sources[1]?.includes("uAtlas") ? "sprites" : "lights");
+    },
+    readPixels: (_x: number, _y: number, width: number, height: number) => {
+      this.commands.push(width === 1 && height === 1 ? "sync" : "read-probe");
+    },
   }, {
     get: (target, key: string) => target[key] ?? (/^[A-Z_0-9]+$/.test(key) ? this.constant(key) : this.noop),
   }) as unknown as WebGL2RenderingContext;
@@ -114,7 +144,7 @@ function setup(preset: LightingPreset = "medium", options: Partial<RadianceScene
   const renderer = new RadianceRenderer(context, canvas, scene, preset, false, new BrowserFrameMetrics());
   const states: RendererState[] = [];
   renderer.onStateChange((state) => states.push(state));
-  return { gl, canvas, context, renderer, states, world: scene.world };
+  return { gl, canvas, context, renderer, states, world: scene.world, scene };
 }
 
 test("Potato uploads animated terrain each frame and traces upper cascades every fourth frame", async () => {
@@ -185,6 +215,62 @@ test("switching presets reuses the map, sprite atlas and compatible programs", (
   renderer.configure("medium", false);
   expect(gl.programs).toBe(lowPrograms);
   expect(gl.uploads).toEqual(uploads);
+});
+
+test("zone and preset changes warm all cascades, instances and probes before returning", () => {
+  const { gl, renderer, scene } = setup("potato", { probeCapacity: 1 });
+  const frame = new RenderFrame(1, 8, 1);
+  frame.addSprite(4, 8, 8, 16, 0xffffffff, 1);
+  const replacement = { ...scene, world: new PixelWorld(32, 24) };
+  const programs = gl.programs;
+  const checkWarmup = (cascades: number) => {
+    expect(gl.commands.filter((command) => command === "trace")).toHaveLength(cascades);
+    expect(gl.commands.filter((command) => command !== "draw" && command !== "trace"))
+      .toEqual(["lights", "sprites", "probe", "read-probe", "sync"]);
+    expect(renderer.readLight(frame.probeX, frame.probeY)).toBeNull();
+    gl.commands.length = 0;
+  };
+  renderer.warmUp(frame);
+  checkWarmup(4);
+  renderer.replaceScene(replacement, frame);
+  checkWarmup(4);
+  expect(gl.programs).toBe(programs);
+  renderer.render(frame);
+  expect(gl.commands.filter((command) => command === "trace")).toHaveLength(4);
+  expect(gl.commands).not.toContain("sync");
+  gl.commands.length = 0;
+  renderer.configure("medium", false, frame);
+  checkWarmup(5);
+});
+
+test("parallel startup submits the full batch before polling and defers blocking validation", async () => {
+  const gl = new FakeGl();
+  gl.parallel = true;
+  const canvas = Object.assign(new EventTarget(), { getContext: () => gl.api }) as unknown as HTMLCanvasElement;
+  const context = GlContext.create(canvas)!;
+  let tick: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { tick = callback; });
+  try {
+    const pending = prepareRcPrograms(context, true);
+    const submitted = gl.programs;
+    expect(submitted).toBeGreaterThan(10);
+    expect(gl.completionChecks).toBe(1);
+    expect(gl.linkStatusChecks).toBe(0);
+    gl.compilationComplete = true;
+    tick!(16);
+    const programs = await pending;
+    expect(gl.completionChecks).toBe(submitted + 1);
+    expect(gl.linkStatusChecks).toBe(0);
+    const renderer = new RadianceRenderer(context, canvas, {
+      world: new PixelWorld(32, 24), materials: SANDBOX_MATERIALS,
+      emitterCapacity: 8, spriteCapacity: 1, liquidMaterial: 2, probeCapacity: 1,
+    }, "low", false, new BrowserFrameMetrics(), programs);
+    renderer.configure("medium", false);
+    expect(gl.programs).toBe(submitted);
+    expect(gl.linkStatusChecks).toBeGreaterThan(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("repeatable first-open failures roll back F1 and leave the game rendering", () => {

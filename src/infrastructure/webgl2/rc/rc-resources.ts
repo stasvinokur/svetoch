@@ -1,6 +1,6 @@
 import { LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
 import type { ResourceRegistry } from "../resource-registry";
-import { createProgram } from "../shader-program";
+import { linkProgram } from "../shader-program";
 import fullscreen from "../shaders/rc/fullscreen.vert.glsl?raw";
 import radiance from "../shaders/rc/radiance.glsl?raw";
 import jfa from "../shaders/rc/jfa.glsl?raw";
@@ -19,36 +19,70 @@ export interface RcProgram<Uniform extends string> {
 
 export class IncompleteFramebuffer extends Error {}
 
-/** Variant programs live with the scene and are rebuilt with its GL context. */
+interface CachedProgram {
+  readonly resource: RcProgram<string>;
+  readonly finish: () => void;
+  readonly release: () => void;
+}
+
+/** Gameplay variants share a cache for the lifetime of the GL context. */
 export class RcProgramCache {
-  private readonly programs = new Map<string, RcProgram<string>>();
+  private readonly programs = new Map<string, CachedProgram>();
+  private batch: WebGLProgram[] | null = null;
 
   constructor(private readonly registry: ResourceRegistry) {}
+
+  submitBatch(submit: () => void): WebGLProgram[] {
+    const batch: WebGLProgram[] = [];
+    this.batch = batch;
+    try {
+      submit();
+      return batch;
+    } finally {
+      this.batch = null;
+    }
+  }
 
   get<const Uniform extends string>(
     gl: WebGL2RenderingContext, name: string, vertex: string, fragment: string, names: readonly Uniform[],
   ): RcProgram<Uniform> {
     const key = JSON.stringify([name, vertex, fragment, names]);
-    const existing = this.programs.get(key);
-    if (existing) return existing;
-    const compiled = this.registry.register({
-      create: () => {
-        const program = createProgram(gl, name, vertex, fragment);
-        const uniform = {} as Record<Uniform, WebGLUniformLocation>;
-        for (const key of names) {
-          const location = gl.getUniformLocation(program, key);
-          if (location === null) {
-            gl.deleteProgram(program);
-            throw new Error(`${name}: отсутствует uniform ${key}`);
+    let entry = this.programs.get(key);
+    if (!entry) {
+      const link = this.registry.register({
+        create: () => linkProgram(gl, name, vertex, fragment),
+        destroy: (link) => link.destroy(),
+      });
+      const { program, finish } = link.current!;
+      const uniform: Record<string, WebGLUniformLocation> = {};
+      let ready = false;
+      entry = {
+        resource: { program, uniform },
+        finish: () => {
+          if (ready) return;
+          finish();
+          for (const nameOfUniform of names) {
+            const location = gl.getUniformLocation(program, nameOfUniform);
+            if (location === null) throw new Error(`${name}: отсутствует uniform ${nameOfUniform}`);
+            uniform[nameOfUniform] = location;
           }
-          uniform[key] = location;
-        }
-        return { program, uniform };
-      },
-      destroy: (resource) => gl.deleteProgram(resource.program),
-    }).current!;
-    this.programs.set(key, compiled);
-    return compiled;
+          ready = true;
+        },
+        release: link.release,
+      };
+      this.programs.set(key, entry);
+      this.batch?.push(program);
+    }
+    if (!this.batch) {
+      try {
+        entry.finish();
+      } catch (error) {
+        entry.release();
+        this.programs.delete(key);
+        throw error;
+      }
+    }
+    return entry.resource;
   }
 }
 

@@ -2,13 +2,12 @@ import type { LinearColor } from "@domain/engine/lighting/color";
 import type { Material } from "@domain/engine/world/material";
 import type { PixelWorld } from "@domain/engine/world/pixel-world";
 import { ResourceRegistry } from "../resource-registry";
-import { RcProgramCache, RcResources } from "./rc-resources";
+import { RcResources } from "./rc-resources";
 import { RcSprites } from "./rc-sprites";
 
 /** Resources independent of cascade layout and render target format. */
 export class RcSceneResources {
   private readonly registry = new ResourceRegistry();
-  readonly programs = new RcProgramCache(this.registry);
   readonly worldTexture: WebGLTexture;
   readonly palette: WebGLTexture;
   readonly sprites: RcSprites | null;
@@ -24,7 +23,7 @@ export class RcSceneResources {
     private readonly gl: WebGL2RenderingContext, readonly world: PixelWorld, materials: readonly Material[],
     emitterCapacity: number, spriteCapacity: number,
   ) {
-    const resources = new RcResources(gl, this.registry, false, 1, this.programs);
+    const resources = new RcResources(gl, this.registry, false, 1);
     try {
       this.worldTexture = resources.texture(world.width, world.height, gl.R8);
       this.uploadWorld(0, 0, world.width, world.height);

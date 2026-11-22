@@ -206,7 +206,11 @@ def test_xray_auto_measures_without_gpu_timers(demo_url, gi_page):
     page.goto(f"{demo_url}?sandbox&q=low")
     wait_for_frames(page)
     expect(page.get_by_role("status", include_hidden=True)).to_have_count(1)
-    assert page.evaluate("window.xraySyncReads") == 0
+    # Startup may read one pixel to wait for the shader warm-up; the frame loop itself never reads back.
+    baseline = page.evaluate("window.xraySyncReads")
+    assert baseline <= 1
+    wait_for_frames(page, 10)
+    assert page.evaluate("window.xraySyncReads") == baseline
     page.keyboard.press("F1")
     panel = page.locator("#xray-timing")
     post = panel.get_by_role("row").filter(has_text="P11 post")
@@ -227,7 +231,11 @@ def test_xray_auto_measures_without_gpu_timers(demo_url, gi_page):
     expect(panel).to_be_hidden()
     preset.select_option("low")
     wait_for_frames(page)
-    assert page.evaluate("window.xraySyncReads") == reads
+    # Switching presets warms the new pipeline once; the frame loop still never reads back.
+    switched = page.evaluate("window.xraySyncReads")
+    assert switched <= reads + 1
+    wait_for_frames(page, 10)
+    assert page.evaluate("window.xraySyncReads") == switched
     assert errors == []
 
 

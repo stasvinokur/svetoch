@@ -2,9 +2,12 @@ import { expect, test } from "vitest";
 import { RenderFrame } from "@app/dto/render-frame";
 import { DEFAULT_REFRESH_INTERVAL } from "@app/engine/refresh-interval";
 import { BenchmarkRun, benchmarkBuildId } from "@infra/browser/benchmark-run";
+import { loadMemoryZone, zoneFixture } from "./zone-helpers";
 
-function benchmark(seconds: number) {
-  const run = new BenchmarkRun(seconds, { seekBenchmarkCamera() {}, buildFrame() {} });
+const scene = { seekBenchmarkCamera() {}, buildFrame() {} };
+
+function benchmark(seconds: number, route?: ConstructorParameters<typeof BenchmarkRun>[3]) {
+  const run = new BenchmarkRun(seconds, scene, false, route);
   const frame = new RenderFrame(0, 0);
   run.start(1);
   return {
@@ -80,7 +83,51 @@ test("has no FPS or timely share before an interval is measured", () => {
   expect(run.summarize(DEFAULT_REFRESH_INTERVAL)).toMatchObject({
     measuredSeconds: 0, fps: null, vsyncs: null, onTimeFrameShareTarget60: { value: null },
     onTimeFrameShareTarget60Strict: { value: null },
+    longFrames: [],
   });
+});
+
+test("keeps the 64 longest intervals and classifies them using the final refresh period", () => {
+  const { run, frame } = benchmark(60);
+  const refresh = { value: 20, observed: true };
+  frame(0);
+  for (let i = 1; i <= 65; i++) frame(i * 50); // Exactly 2.5 periods.
+  frame(4350);
+  frame(4360);
+  const { longFrames } = run.summarize(refresh);
+  expect(longFrames).toHaveLength(64);
+  expect(longFrames[0]).toEqual({ zone: "sandbox", atMs: 0, durationMs: 50 });
+  expect(longFrames[62].atMs).toBe(3100);
+  expect(longFrames[63]).toEqual({ zone: "sandbox", atMs: 3250, durationMs: 1100 });
+  expect(run.summarize({ value: 21, observed: true }).longFrames).toEqual([longFrames[63]]);
+});
+
+test("dates long frames from each zone entry and excludes loading and hidden gaps", async () => {
+  const definition = zoneFixture();
+  const { width, height } = definition;
+  const route = await Promise.all(["zone1", "zone2"].map(async (id) => ({
+    zone: await loadMemoryZone({ ...definition, id, version: 1, materials: "material.png" },
+      width, height, new Uint8Array(width * height)),
+    fraction: 0.5,
+    seconds: 1,
+  })));
+  const { run, frame } = benchmark(2, route);
+  frame(100);
+  frame(150);
+  for (let time = 170; time <= 1110; time += 20) frame(time);
+  run.switchZone(scene);
+  frame(2110);
+  frame(2120);
+  frame(2190);
+  run.resetFrameTime();
+  frame(5000);
+  frame(5050);
+  expect(run.summarize(DEFAULT_REFRESH_INTERVAL).longFrames).toEqual([
+    { zone: "zone1", atMs: 0, durationMs: 50 },
+    { zone: "zone2", atMs: 10, durationMs: 70 },
+    { zone: "zone2", atMs: 80, durationMs: 50 },
+  ]);
+  expect(run.summarizeTour("zone2", 0, DEFAULT_REFRESH_INTERVAL).loading).toEqual({ count: 1, excludedMs: 1000 });
 });
 
 test("uses a neutral version-based dev build ID and preserves the release ID", () => {
