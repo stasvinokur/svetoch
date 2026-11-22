@@ -5,7 +5,7 @@ export class QualityCache {
   private readonly key: string;
 
   constructor(renderer: string, build: string) {
-    this.key = `svetoch:quality:1:${JSON.stringify([renderer, build])}`;
+    this.key = `svetoch:quality:2:${JSON.stringify([renderer, build])}`;
   }
 
   read(): LightingPreset | null {

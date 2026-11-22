@@ -1,4 +1,5 @@
-const MAX_FRAME_MS = 16.7 + 0.5;
+export const TARGET_FRAME_MS = 1000 / 60;
+const MAX_FRAME_MS = TARGET_FRAME_MS + 0.5;
 const GPU_BUDGET_SHARE = 0.8;
 const GPU_RECOVERY_SHARE = 0.7;
 const OVERLOAD_MS = 500;

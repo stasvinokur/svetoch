@@ -1,7 +1,9 @@
 import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import type { TimerReliability } from "../ports/frame-metrics";
+import { TARGET_FRAME_MS } from "./frame-pacing";
 
-export const GPU_BUDGET_MS = 9;
+export const PROMOTION_BUDGET_MS = TARGET_FRAME_MS * 0.85;
+export { PROMOTION_BUDGET_MS as GPU_BUDGET_MS };
 export const CALIBRATION_PRESETS = ["high", "medium", "low", "potato"] as const;
 const REFERENCE_PIXELS = 1920 * 1080;
 const FULL_JFA_WORK = 0.35 + 3.63 + 0.29;
@@ -11,8 +13,15 @@ const MEDIUM_RC_MS = 6.05;
 const LOW_RC_MS = 2.8;
 
 export function guessQuality(renderer: string, browser: string, touch = false): { preset: LightingPreset; software: boolean } {
-  const software = /swiftshader|llvmpipe|basic render driver|software rasterizer/i.test(renderer);
-  if (software || /mali|adreno|powervr/i.test(renderer) || /android|iphone|ipad|ipod|macintosh.*mobile/i.test(browser)) {
+  const masked = /,\s*or similar\b/i.test(renderer);
+  const software = !masked && /swiftshader|llvmpipe|basic render driver|software rasterizer/i.test(renderer);
+  if (software || /android|iphone|ipad|ipod|macintosh.*mobile/i.test(browser)) {
+    return { preset: "potato", software };
+  }
+  if (masked || /^(?:angle|apple gpu|intel|mesa|mozilla|unknown|(?:webkit )?webgl)?$/i.test(renderer.trim())) {
+    return { preset: "low", software };
+  }
+  if (/mali|adreno|powervr/i.test(renderer)) {
     return { preset: "potato", software };
   }
   if (touch) return { preset: "low", software };
@@ -37,9 +46,12 @@ export interface CalibrationSample {
 
 export type CalibrationSamples = Readonly<Partial<Record<LightingPreset, CalibrationSample>>>;
 
-export function rcWork(config: { baseSpacing: number; count: number; jfaScale: number; upperPeriod: number }): number {
+export function rcWork(
+  config: { baseSpacing: number; count: number; jfaScale: number; upperPeriod: number },
+  peak = false,
+): number {
   const lower = Math.ceil(config.count / 2);
-  const active = lower + (config.count - lower) / config.upperPeriod;
+  const active = peak ? config.count : lower + (config.count - lower) / config.upperPeriod;
   const density = (4 / config.baseSpacing) ** 2;
   // UHD 730: the JFA passes fit a fixed cost plus SDF area.
   const jfa = FULL_JFA_WORK - JFA_AREA_WORK * (1 - 1 / config.jfaScale ** 2);
@@ -57,8 +69,13 @@ function outputWork(pixels: number): number {
 const REFERENCE_REST = LOW_RC_MS / 2;
 const REFERENCE_OUTPUT = outputWork(REFERENCE_PIXELS);
 
-export function frameWork(preset: LightingPreset, pixels: number): number {
-  return rcWork(LIGHTING_PRESETS[preset]) + REFERENCE_REST * outputWork(pixels) / REFERENCE_OUTPUT;
+function frameWork(preset: LightingPreset, pixels: number, peak = false): number {
+  return rcWork(LIGHTING_PRESETS[preset], peak) + REFERENCE_REST * outputWork(pixels) / REFERENCE_OUTPUT;
+}
+
+export function predictGpuP95(gpuMs: number, from: LightingPreset, pixels: number, to: LightingPreset, nextPixels: number): number {
+  // At p95 the Potato sample includes a full update of the upper cascades (one frame in four).
+  return gpuMs * frameWork(to, nextPixels, true) / frameWork(from, pixels, true);
 }
 
 export function predictedFrame(sample: CalibrationSample, preset: LightingPreset, pixels: number): number {
@@ -89,7 +106,7 @@ export function estimatePresetFrame(samples: CalibrationSamples, preset: Lightin
 
 export function choosePreset(samples: CalibrationSamples): LightingPreset {
   for (const preset of CALIBRATION_PRESETS) {
-    if ((samples[preset]?.frameMs ?? Infinity) <= GPU_BUDGET_MS) return preset;
+    if ((samples[preset]?.frameMs ?? Infinity) <= PROMOTION_BUDGET_MS) return preset;
   }
   return "potato";
 }

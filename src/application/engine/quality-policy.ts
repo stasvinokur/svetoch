@@ -1,9 +1,13 @@
 import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
-import { estimatePresetFrame, frameWork, GPU_BUDGET_MS, predictedFrame, type CalibrationSamples } from "./quality-calibration";
+import { TARGET_FRAME_MS } from "./frame-pacing";
+import { estimatePresetFrame, predictGpuP95, PROMOTION_BUDGET_MS, type CalibrationSamples } from "./quality-calibration";
 
 export const QUALITY_STEPS = ["high", "medium", "low", "low", "potato"] as const;
 export type QualityStep = 0 | 1 | 2 | 3 | 4;
 const MIN_CADENCE_TOLERANCE_MS = 1;
+const INTERVAL_OVERLOAD_MS = TARGET_FRAME_MS * 1.1;
+const CPU_HEADROOM_MS = TARGET_FRAME_MS * 0.4;
+const POTATO_INTERVAL_MS = 1000 / 30;
 
 export function parsePreset(value: string | null): LightingPreset | null {
   return value && Object.hasOwn(LIGHTING_PRESETS, value) ? value as LightingPreset : null;
@@ -58,40 +62,37 @@ function promotionCost(step: QualityStep, next: QualityStep, gpuMs: number | nul
   const currentPreset = QUALITY_STEPS[step];
   const nextPreset = QUALITY_STEPS[next];
   const sample = samples[nextPreset];
-  const measured = sample ? predictedFrame(sample, nextPreset, nextPixels) : null;
-  // On the way from half to full DPR, keep the conservative area guard for live GPU times.
-  if (step === 3) {
-    const areaRatio = nextPixels / pixels;
-    if (gpuMs !== null) return Math.max(gpuMs * areaRatio, measured ?? 0);
-    if (sample?.pixels !== nextPixels) return estimatePresetFrame(samples, currentPreset, pixels) * areaRatio;
-  }
-  if (measured !== null) return measured;
+  if (sample?.pixels === nextPixels) return sample.frameMs;
   if (gpuMs !== null) {
-    return gpuMs * frameWork(nextPreset, nextPixels) / frameWork(currentPreset, pixels);
+    return predictGpuP95(gpuMs, currentPreset, pixels, nextPreset, nextPixels);
   }
   return estimatePresetFrame(samples, nextPreset, nextPixels);
 }
 
 export function qualityPolicy(state: QualityState, m: QualityMetrics, now: number, prediction: QualityPrediction): QualityState {
   const { step, changedAt, loweredAt } = state;
-  const throttled = m.rafP05 !== null && m.rafP99 !== null && m.cpuP95 !== null
+  const potato = step === 4;
+  const steady30Hz = m.rafP05 !== null && m.rafP99 !== null && m.cpuP95 !== null
     && m.rafP05 >= 32.8 && m.rafP99 <= 33.8 && m.cpuP95 < 8;
+  const throttled = !potato && steady30Hz;
   const gpuMs = m.gpuP95;
   const usingGpu = gpuMs !== null;
-  const over = step < 4 && (gpuMs === null ? !throttled && (m.frameP95 ?? 0) > 18.5 : gpuMs > 11);
+  const over = !potato && (gpuMs === null
+    ? !throttled && (m.frameP95 ?? 0) > INTERVAL_OVERLOAD_MS : gpuMs > TARGET_FRAME_MS);
   const rafLimit = m.refreshMs + Math.max(MIN_CADENCE_TOLERANCE_MS, m.refreshMs * 0.08);
   const pacedMs = m.refreshMs * m.pacingK;
   const frameLimit = pacedMs + Math.max(MIN_CADENCE_TOLERANCE_MS, pacedMs * 0.1);
-  const fallback = m.cpuP95 !== null && m.cpuP95 < 6 && m.rafP95 !== null
-    && m.rafP95 <= rafLimit && m.frameP95 !== null
-    && m.frameP95 <= (step === 4 ? 1000 / 30 + m.refreshMs : Math.min(18.5, frameLimit));
+  const fallback = m.cpuP95 !== null && m.cpuP95 < CPU_HEADROOM_MS && m.rafP95 !== null
+    && (m.rafP95 <= rafLimit || (potato && steady30Hz)) && m.frameP95 !== null
+    && m.frameP95 <= (potato ? POTATO_INTERVAL_MS + m.refreshMs : Math.min(INTERVAL_OVERLOAD_MS, frameLimit));
   const score = gpuMs ?? m.cpuP95 ?? Infinity;
   const nextHigher = (step - 1) as QualityStep;
   const failed = state.failed[nextHigher];
   // A failed trial can be retried after a meaningful improvement on the lower step.
   const retry = !failed || (failed.gpu === usingGpu ? score < failed.score * 0.8 : usingGpu);
-  const under = !throttled && step > 0 && retry && (gpuMs === null ? fallback : gpuMs < 6)
-    && promotionCost(step, nextHigher, gpuMs, prediction) <= GPU_BUDGET_MS;
+  const under = step > 0 && !throttled && retry
+    && (gpuMs === null ? fallback : gpuMs <= PROMOTION_BUDGET_MS)
+    && promotionCost(step, nextHigher, gpuMs, prediction) <= PROMOTION_BUDGET_MS;
   const sameSource = state.usingGpu === usingGpu;
   const overSince = over ? (sameSource ? state.overSince ?? now : now) : null;
   const underSince = under ? (sameSource ? state.underSince ?? now : now) : null;

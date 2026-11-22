@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { RenderFrame } from "@app/dto/render-frame";
 import { PercentileWindow } from "@app/engine/percentile-window";
-import { classifyTimers, guessQuality, predictedFrame, rcWork, type CalibrationSample } from "@app/engine/quality-calibration";
+import { classifyTimers, guessQuality, predictedFrame, PROMOTION_BUDGET_MS, rcWork, type CalibrationSample } from "@app/engine/quality-calibration";
 import { LIGHTING_PRESETS, type LightingPreset } from "@domain/engine/lighting/cascade-config";
 import { canvasResolution } from "@infra/browser/canvas-resolution";
 import { QualityCalibrator } from "@infra/webgl2/rc/quality-calibrator";
@@ -26,6 +26,11 @@ test("orders percentiles across ring wrap, expires timed samples and counts valu
 
 test.each([
   ["ANGLE (Intel, Intel(R) UHD Graphics 620)", "", "low", false],
+  ["ANGLE (Intel, Intel(R) HD Graphics 620 (0x00005916), Direct3D11)", "", "low", false],
+  ["ANGLE (Intel, Intel(R) HD Graphics 400 Direct3D11 vs_5_0 ps_5_0), or similar", "Firefox/159", "low", false],
+  ["ANGLE (Adreno), or similar", "", "low", false],
+  ["WebKit WebGL", "", "low", false],
+  ["Unknown", "", "low", false],
   ["Intel HD Graphics 6000", "", "low", false],
   ["Intel(R) Iris(R) Xe Graphics", "", "medium", false],
   ["Apple M4", "", "medium", false],
@@ -88,8 +93,12 @@ const recorded: { gpu: string; initial: LightingPreset; costs: SyncCosts; select
   // Medium timings on the two fast GPUs are model estimates. High timings are recorded.
   { gpu: "M4 Pro", initial: "medium", costs: { medium: [1.62, 2.17], high: [3.35, 3.8] }, selected: "high" },
   { gpu: "GTX 1080 Ti", initial: "medium", costs: { medium: [1.18, 1.46], high: [4.17, 4.45] }, selected: "high" },
-  { gpu: "UHD 730", initial: "low", costs: { low: [2.8, 4.65], medium: [6.05, 7.9] }, selected: "medium" },
-  { gpu: "UHD 620 (1.8×)", initial: "low", costs: { low: [2.8 * 1.8, 4.65 * 1.8], medium: [6.05 * 1.8, 7.9 * 1.8] }, selected: "low" },
+  // High on UHD 730 is a model estimate. The Low and Medium timings are recorded.
+  { gpu: "UHD 730", initial: "low", costs: { low: [2.8, 4.65], medium: [6.05, 7.9], high: [21.35, 23.2] }, selected: "medium" },
+  { gpu: "HD 620 Firefox", initial: "low", costs: { low: [8.5, 13], medium: [16.25, 21.75] }, selected: "low" },
+  { gpu: "HD 620 Firefox from Potato", initial: "potato", costs: {
+    potato: [5, 8.75], low: [8.5, 13], medium: [16.25, 21.75],
+  }, selected: "low" },
 ];
 
 test.each(recorded)("calibrates $gpu to $selected and keeps each sync measurement", ({ initial, costs, selected }) => {
@@ -100,13 +109,13 @@ test.each(recorded)("calibrates $gpu to $selected and keeps each sync measuremen
   ])));
 });
 
-test("uses the direct High measurement when its forecast is above 9 ms but within the probe limit", () => {
-  const medium: CalibrationSample = { preset: "medium", rcMs: 3.2, frameMs: 3.6, pixels };
-  expect(predictedFrame(medium, "high", pixels)).toBeGreaterThan(9);
-  expect(calibrate("medium", { medium: [3.2, 3.6], high: [3.35, 3.8] }).preset).toBe("high");
-  const slow = calibrate("medium", { medium: [3.2, 3.6], high: [8.5, 9.1] });
+test("uses the direct High measurement when its forecast is above the selection budget but within the probe limit", () => {
+  const medium: CalibrationSample = { preset: "medium", rcMs: 5.4, frameMs: 5.8, pixels };
+  expect(predictedFrame(medium, "high", pixels)).toBeGreaterThan(PROMOTION_BUDGET_MS);
+  expect(calibrate("medium", { medium: [5.4, 5.8], high: [3.35, 3.8] }).preset).toBe("high");
+  const slow = calibrate("medium", { medium: [5.4, 5.8], high: [15, 16] });
   expect(slow.preset).toBe("medium");
-  expect(slow.samples.high?.frameMs).toBe(9.1);
+  expect(slow.samples.high?.frameMs).toBe(16);
 });
 
 test("keeps Medium when setting up High consumes the remaining measurement time", () => {
@@ -128,7 +137,13 @@ test("fits both UHD 730 Medium sparsings and leaves a conservative High forecast
   expect(rcWork(LIGHTING_PRESETS.low)).toBeCloseTo(2.8);
   expect(oldMedium).toBeCloseTo(9.28, 1);
   expect(predictedFrame(low, "medium", pixels)).toBeCloseTo(7.9);
-  expect(predictedFrame(low, "high", pixels)).toBeGreaterThan(18);
+  const medium: CalibrationSample = { preset: "medium", rcMs: 6.05, frameMs: 7.9, pixels };
+  expect(predictedFrame(medium, "high", pixels)).toBeCloseTo(23.2, 1);
+});
+
+test("scales the Medium forecast from the measured HD 620 Low frame and RC cost", () => {
+  const low: CalibrationSample = { preset: "low", rcMs: 8.5, frameMs: 13, pixels };
+  expect(predictedFrame(low, "medium", pixels)).toBeCloseTo(22.9, 1);
 });
 
 test("scales the post pass by backbuffer area while keeping the scene, lighting and RC work fixed", () => {

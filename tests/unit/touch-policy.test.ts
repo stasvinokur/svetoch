@@ -17,7 +17,7 @@ test("starts at a low tier on touch devices even with a generic GPU name", () =>
   expect(guessQuality("WebKit WebGL", "generic", true).preset).toBe("low");
   expect(guessQuality("WebKit WebGL", "Android", true).preset).toBe("potato");
   expect(guessQuality("Adreno", "generic", true).preset).toBe("potato");
-  expect(guessQuality("WebKit WebGL", "generic").preset).toBe("medium");
+  expect(guessQuality("WebKit WebGL", "generic").preset).toBe("low");
 });
 
 test("identifies slow measured cadence only on Potato", () => {
