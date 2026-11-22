@@ -29,6 +29,6 @@
       "url": "https://docs.python.org/3/license.html"
     }
   ],
-  "testers": [],
+  "testers": ["Adler"],
   "sourceUrl": ""
 }
