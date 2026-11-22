@@ -38,7 +38,7 @@ def profile(stops):
 
 
 def generate(ids: dict[str, int]) -> Raster:
-    air, stone, crystal = (ids[name] for name in ("air", "stone", "crystal"))
+    air, stone, crystal, glow = (ids[name] for name in ("air", "stone", "crystal", "glowing_moss"))
     cells = bytearray([air]) * (WIDTH * HEIGHT)
     for x, (ceiling, floor) in enumerate(zip(profile(CEILING), profile(FLOOR))):
         if x < 2 or x >= WIDTH - 2:
@@ -55,6 +55,12 @@ def generate(ids: dict[str, int]) -> Raster:
             for y in range(lower, min(HEIGHT, lower + depth)):
                 if cells[y * WIDTH + left + dx] == stone:
                     cells[y * WIDTH + left + dx] = crystal
+
+    # Mark the landing lip of each upward step with a patch visible in the dark.
+    for (_, previous), (x, floor) in zip(FLOOR, FLOOR[1:]):
+        if floor < previous:
+            edge = floor * WIDTH + x
+            cells[edge:edge + 3] = bytes([glow]) * 3
 
     # A hanging stone divider shadows the first crystal from the entrance.
     for x in range(18, 22):

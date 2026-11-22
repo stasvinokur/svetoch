@@ -24,6 +24,37 @@ def test_menu_switches_zones_in_the_same_document_and_canvas(demo_url, gi_page):
     assert errors == []
 
 
+def test_grotto_points_to_exit_when_player_walks_back_and_forth(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?zone=zone2&q=potato&fmt=8&skipintro=1")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.locator("canvas").focus()
+    expect(page.get_by_text("Пройди грот", exact=True)).to_be_visible()
+    direction = page.get_by_text("→ к выходу", exact=True)
+
+    def walk(key, target):
+        page.keyboard.down(key)
+        try:
+            page.wait_for_function(
+                "([x, right]) => right ? window.__SVETOCH_ZONE__.playerX >= x"
+                " : window.__SVETOCH_ZONE__.playerX <= x",
+                arg=[target, key == "KeyD"], timeout=30_000,
+            )
+        finally:
+            page.keyboard.up(key)
+
+    walk("KeyD", 144)
+    until = page.evaluate("window.__SVETOCH_ZONE__.elapsed") + 19.5
+    expect(direction).to_be_hidden()
+    while page.evaluate("window.__SVETOCH_ZONE__.elapsed") < until:
+        walk("KeyA", 64)
+        walk("KeyD", 112)
+    expect(direction).to_be_visible()
+    walk("KeyD", 170)
+    expect(direction).to_be_hidden()
+    assert errors == []
+
+
 def test_crystal_lights_the_back_wall_after_the_flare_expires(demo_url, gi_page):
     page, errors = gi_page
     page.goto(f"{demo_url}?zone=zone2&q=potato&fmt=8&skipintro=1")
@@ -39,12 +70,15 @@ def test_crystal_lights_the_back_wall_after_the_flare_expires(demo_url, gi_page)
         "(() => { const z = window.__SVETOCH_ZONE__; return [z.playerX, z.cameraX, z.cameraY]; })()"
     )
     assert abs(player_x - 204) < 9
+    hint = page.locator(".zone-hint").filter(has_text="Кристалл загорается")
+    expect(hint).to_be_visible()
     # First crystal at (204, 348), behind the stone divider. Sample air beside it.
     region = (int(213 - camera_x), int(341 - camera_y), 16, 11)
     before = luminance(page, *region)
     # Throw at the floor directly below the crystal, so the flare settles nearby.
     page.mouse.click(*canvas_point(page, player_x - camera_x, 376 - camera_y))
     page.wait_for_function("window.__SVETOCH_ZONE__.activeFlares === 1", timeout=15_000)
+    expect(hint).to_be_hidden(timeout=25_000)
     page.wait_for_function("window.__SVETOCH_ZONE__.activeFlares === 0", timeout=90_000)
     assert luminance(page, *region) > before + 2
 
@@ -71,6 +105,8 @@ def test_e_strike_brightens_the_first_crystal(demo_url, gi_page):
         "(() => { const z = window.__SVETOCH_ZONE__; return [z.playerX, z.cameraX, z.cameraY]; })()"
     )
     assert abs(player_x - 204) < 9
+    hint = page.locator(".zone-hint").filter(has_text="Кристалл загорается")
+    expect(hint).to_be_visible()
     page.mouse.move(*canvas_point(page, 204 - camera_x, 348 - camera_y))
     region = (int(198 - camera_x), int(340 - camera_y), 13, 12)
     before = luminance(page, *region)
@@ -80,6 +116,7 @@ def test_e_strike_brightens_the_first_crystal(demo_url, gi_page):
     page.wait_for_function("(time) => window.__SVETOCH_ZONE__.elapsed >= time + 0.5",
                            arg=struck_at, timeout=25_000)
     assert luminance(page, *region) > before + 2
+    expect(hint).to_be_hidden()
     assert errors == []
 
 

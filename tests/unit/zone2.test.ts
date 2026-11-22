@@ -91,6 +91,40 @@ test("E reaches the first grotto crystal from across the floor under its hint", 
   }
 });
 
+test("nearby flare light retires the crystal hint through the zone scene", async () => {
+  const input = new GhostInput();
+  const scene = new ZoneScene(await loadBaked(), config, input, 0);
+  const probe = new RecordedLight();
+  scene.probe = probe;
+  scene.player.resetAt(scene.crystals.x[0], scene.zone.definition.spawn.y);
+
+  probe.first = 6;
+  probe.brightness = 0.8;
+  scene.simulate(dt);
+  expect(scene.crystals.activeCount).toBe(1);
+  expect(scene.hints.active).toBe("crystal");
+
+  input.pressed = InputAction.throw;
+  scene.simulate(dt);
+  expect(scene.flares.count).toBe(1);
+  expect(scene.hints.active).toBe("crystal");
+
+  probe.first = 0;
+  scene.simulate(dt);
+  expect(scene.crystals.charge[0]).toBeGreaterThan(0);
+  expect(scene.hints.active).toBeNull();
+
+  probe.brightness = 0;
+  for (let tick = 0; tick < 8 / dt; tick++) scene.simulate(dt);
+  expect(scene.crystals.activeCount).toBe(0);
+  expect(scene.hints.active).toBeNull();
+
+  scene.restart();
+  scene.player.resetAt(scene.crystals.x[0], scene.zone.definition.spawn.y);
+  scene.simulate(dt);
+  expect(scene.hints.active).toBe("crystal");
+});
+
 test("the grotto tour charges visible crystals from sampled light and finishes at the exit", async () => {
   const scene = new ZoneScene(await loadBaked(), config, null, 20261121, 8);
   const probe = new RecordedLight();

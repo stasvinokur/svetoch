@@ -7,6 +7,7 @@ export const MAX_CRYSTALS = 32;
 export const CRYSTAL_VOICES = 3;
 export const CRYSTAL_SING_RANGE = 150;
 export const CRYSTAL_POWER = 4.5;
+export const CRYSTAL_MIN_STRENGTH = 0.01;
 
 const ATTACK = 0.45;
 const HOLD = 3.6;
@@ -113,15 +114,20 @@ export class Crystals {
     return nearest;
   }
 
-  step(dt: number, incident: Float32Array): void {
+  /** Returns a bit mask of crystals whose charge is rising into the visible range or higher. */
+  step(dt: number, incident: Float32Array): number {
+    let charging = 0;
     this.activeCount = 0;
     for (let i = 0; i < this.entities.length; i++) {
-      this.charge[i] = crystalCharge(this.charge[i], incident[i], this.hold[i], dt);
+      const previousCharge = this.charge[i];
+      this.charge[i] = crystalCharge(previousCharge, incident[i], this.hold[i], dt);
       this.hold[i] = crystalHold(this.hold[i], incident[i], this.charge[i], dt);
       const charge = this.charge[i];
       this.strength[i] = charge + (1 - charge) * crystalPulse(this.pulseAge[i]);
       this.pulseAge[i] = Math.min(PULSE, this.pulseAge[i] + dt);
-      this.activeCount += Number(this.strength[i] > 0.01);
+      this.activeCount += Number(this.strength[i] > CRYSTAL_MIN_STRENGTH);
+      if (charge > CRYSTAL_MIN_STRENGTH && charge > previousCharge) charging |= 1 << i;
     }
+    return charging;
   }
 }

@@ -3,12 +3,13 @@ import type { ScriptCommand } from "@domain/engine/scripting/script-command";
 import { MAX_SCRIPT_LIGHTS } from "@domain/engine/scripting/script-limits";
 import { FIXED_STEP_SECONDS } from "@domain/engine/sim/fixed-step";
 import { Camera, LIGHTING_HEIGHT, LIGHTING_WIDTH, VIEW_HEIGHT, VIEW_WIDTH } from "@domain/engine/world/camera";
-import { CRYSTAL_POWER, Crystals } from "@domain/game/crystals";
+import { CRYSTAL_MIN_STRENGTH, CRYSTAL_POWER, Crystals } from "@domain/game/crystals";
 import { DawnProgress } from "@domain/game/dawn-progress";
 import { Fireflies, FIREFLY_COLOR, FIREFLY_RADIUS } from "@domain/game/fireflies";
 import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, Flares, selectFlareColor } from "@domain/game/flares";
 import { Player, type PlayerContent } from "@domain/game/player";
 import { ZoneProgress } from "@domain/game/zone-progress";
+import { BLOCK_SIZE } from "@domain/game/zone";
 import { InputAction, InputState } from "../dto/input-state";
 import type { RenderFrame } from "../dto/render-frame";
 import { RcSprite } from "../dto/rc-sprite";
@@ -28,6 +29,7 @@ const MOVEMENT = InputAction.moveLeft | InputAction.moveRight | InputAction.jump
 const FIRST_THROW = 39;
 const THROW_INTERVAL = 210;
 const FLARE_INTENSITY = 14;
+const CRYSTAL_HINT_FLARE_RANGE_SQUARED = (8 * BLOCK_SIZE) ** 2;
 const FIREFLY_SPRITE_RGB = 0xd6ff5c;
 
 function inLighting(frame: RenderFrame, x: number, y: number, radius: number): boolean {
@@ -220,6 +222,8 @@ export class ZoneScene {
     if (input.wasPressed(InputAction.throw)) {
       events |= this.throwFlare(input.pointerPressed) ? HintEvent.throw : HintEvent.move;
     }
+    const charging = this.stepCrystals(dt);
+    if (!this.hints.crystalHintUsed && this.hasFlareNearChargingCrystal(charging)) events |= HintEvent.crystal;
     this.hints.update(this.time, this.player.x, this.player.y - this.player.height / 2,
       events, this.progress.atExit && !this.dawn, lever !== undefined);
     this.advanceLights(dt);
@@ -243,12 +247,29 @@ export class ZoneScene {
                      viewY - Math.max(178, Math.min(302, viewY)));
   }
 
+  private stepCrystals(dt: number): number {
+    if (!this.incident.length) return 0;
+    this.probe?.readPoints(this.incident, this.time);
+    return this.crystals.step(dt, this.incident);
+  }
+
+  private hasFlareNearChargingCrystal(charging: number): boolean {
+    if (!charging || !this.flares.count) return false;
+    const { crystals, flares } = this;
+    for (let i = 0; i < crystals.entities.length; i++) {
+      if (!(charging & (1 << i))) continue;
+      for (let j = 0; j < FLARE_LIMIT; j++) {
+        if (flares.power[j] <= 0) continue;
+        const dx = flares.x[j] - crystals.x[i];
+        const dy = flares.y[j] - crystals.y[i];
+        if (dx * dx + dy * dy <= CRYSTAL_HINT_FLARE_RANGE_SQUARED) return true;
+      }
+    }
+    return false;
+  }
+
   private advanceLights(dt: number): void {
     this.forge?.sparks.step(dt);
-    if (this.incident.length) {
-      this.probe?.readPoints(this.incident, this.time);
-      this.crystals.step(dt, this.incident);
-    }
     this.flares.step(dt);
     this.fireflies.step(dt, this.time, this.player.x, this.player.y, this.hints.showDirection);
   }
@@ -294,6 +315,7 @@ export class ZoneScene {
         this.selectedColor = (this.selectedColor + 1) % FLARE_COLORS.length;
         this.nextTourThrow += THROW_INTERVAL;
       }
+      this.stepCrystals(FIXED_STEP_SECONDS);
       this.advanceLights(FIXED_STEP_SECONDS);
     }
     this.tourProgress = tick / length;
@@ -337,7 +359,7 @@ export class ZoneScene {
       const { x, y, radius, color } = crystals.entities[i];
       if (!inLighting(frame, x, y, radius)) continue;
       const strength = crystals.strength[i];
-      if (strength > 0.01) {
+      if (strength > CRYSTAL_MIN_STRENGTH) {
         frame.addEmitter(x, y, radius, color.r, color.g, color.b, strength * CRYSTAL_POWER);
       }
       if (x + radius < frame.cameraX || x - radius >= frame.cameraX + VIEW_WIDTH

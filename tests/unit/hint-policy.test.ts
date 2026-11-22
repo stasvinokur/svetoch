@@ -11,7 +11,10 @@ test("the same hint describes the control available in each input mode", () => {
   expect(plain("color", true)).toBe("Кнопка Цвет — сменить цвет огня");
   expect(plain("jump", false)).toContain("Пробел");
   expect(plain("jump", true)).toContain("Кнопка Прыжок");
-  for (const kind of ["action", "crystal", "lever"] as const) {
+  expect(plain("crystal", false)).toBe("Кристалл загорается от огня рядом или удара E вплотную");
+  expect(hintText("crystal", true)).toEqual(hintText("crystal", false));
+  expect(hintText("crystal", true)).toContainEqual({ key: "E" });
+  for (const kind of ["action", "lever"] as const) {
     expect(hintText(kind, false)[0]).toEqual({ key: "E" });
     expect(hintText(kind, true)).toEqual(hintText(kind, false));
   }
@@ -68,7 +71,7 @@ test("shows contextual hints inside their rectangles until the relevant action h
 test("shows direction after 20 idle seconds, clears it on input and resets the tutorial for a new run", () => {
   const policy = new HintPolicy(hints);
   const sequence = [
-    [19.99, 0, false],
+    [19.99, HintEvent.crystal, false],
     [20, 0, true],
     [20.1, HintEvent.move, false],
     [20.2, HintEvent.move, false],
@@ -85,4 +88,44 @@ test("shows direction after 20 idle seconds, clears it on input and resets the t
   policy.reset();
   expect(policy.showDirection).toBe(false);
   replay(policy, [[0, 8, 0, null], [1, 8, 0, "throw"]]);
+});
+
+test("shows direction when active play goes 18 seconds without a new furthest position", () => {
+  const policy = new HintPolicy(hints);
+  policy.update(0, 8, 4, 0, false);
+  for (let t = 1; t <= 20; t++) {
+    policy.update(t, 8 + t, 4, HintEvent.move, false);
+    expect(policy.showDirection).toBe(false);
+  }
+  for (let t = 21; t < 38; t++) {
+    policy.update(t, t % 2 ? 24 : 28, 4, HintEvent.move, false);
+    expect(policy.showDirection).toBe(false);
+  }
+  policy.update(38, 26, 4, HintEvent.throw, false);
+  expect(policy.showDirection).toBe(true);
+  policy.update(38.1, 26, 4, 0, false);
+  expect(policy.showDirection).toBe(true);
+  policy.update(38.2, 29, 4, HintEvent.move, false);
+  expect(policy.showDirection).toBe(false);
+
+  policy.reset();
+  policy.update(0, 8, 4, HintEvent.move, false);
+  policy.update(1, 9, 4, HintEvent.move, false);
+  policy.update(18, 8, 4, HintEvent.move, false);
+  expect(policy.showDirection).toBe(false);
+  policy.update(19, 8, 4, HintEvent.move, false);
+  expect(policy.showDirection).toBe(true);
+});
+
+test("retires the crystal hint after a successful ignition and restores it on restart", () => {
+  const policy = new HintPolicy([{ kind: "crystal", x: 0, y: 0, width: 16, height: 12 }]);
+  replay(policy, [
+    [0, 8, 0, "crystal"],
+    [1, 8, HintEvent.throw, "crystal"],
+    [2, 8, HintEvent.crystal, null],
+    [3, 16, HintEvent.color, null],
+    [4, 8, HintEvent.move, null],
+  ]);
+  policy.reset();
+  replay(policy, [[0, 8, 0, "crystal"]]);
 });

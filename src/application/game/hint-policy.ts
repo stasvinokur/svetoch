@@ -8,7 +8,7 @@ const KEYBOARD_HINTS: HintCopy = {
   throw: [{ key: "ЛКМ" }, " или ", { key: "F" }, " — бросить огонь"],
   color: [{ key: "1–4" }, " или ", { key: "колесо" }, " — цвет огня"],
   jump: [{ key: "Пробел" }, " — прыжок. Удерживайте для высокого прыжка."],
-  crystal: [{ key: "E" }, " — зажечь кристалл"],
+  crystal: ["Кристалл загорается от огня рядом или удара ", { key: "E" }, " вплотную"],
   lever: [{ key: "E" }, " — рычаг"],
   action: [{ key: "E" }, " — выйти из пещеры"],
 };
@@ -37,6 +37,7 @@ export const HintEvent = {
 const THROW_DELAY = 1;
 const COLOR_DELAY = 2;
 const IDLE_DELAY = 20;
+const STALL_DELAY = 18;
 const TIME_EPSILON = 1e-8;
 
 export class HintPolicy {
@@ -47,11 +48,16 @@ export class HintPolicy {
   private used = 0;
   private firstThrowAt = Infinity;
   private idleSince = 0;
+  private furthestX = -Infinity;
+  private stallSince = Infinity;
+  private stalled = false;
 
   constructor(private readonly hints: ZoneDefinition["hints"], regional = false) {
     this.regionalThrow = regional && hints.some((hint) => hint.kind === "throw");
     this.regionalColor = regional && hints.some((hint) => hint.kind === "color");
   }
+
+  get crystalHintUsed(): boolean { return (this.used & HintEvent.crystal) !== 0; }
 
   reset(): void {
     this.active = null;
@@ -59,13 +65,28 @@ export class HintPolicy {
     this.used = 0;
     this.firstThrowAt = Infinity;
     this.idleSince = 0;
+    this.furthestX = -Infinity;
+    this.stallSince = Infinity;
+    this.stalled = false;
   }
 
   update(time: number, x: number, y: number, events: number, atExit: boolean, nearLever = false): void {
     if (events & HintEvent.throw && !(this.used & HintEvent.throw)) this.firstThrowAt = time;
     this.used |= events;
-    if (events) this.idleSince = time;
-    this.showDirection = time - this.idleSince + TIME_EPSILON >= IDLE_DELAY;
+    const idle = time - this.idleSince + TIME_EPSILON >= IDLE_DELAY;
+    if (x > this.furthestX || idle) {
+      this.furthestX = Math.max(this.furthestX, x);
+      this.stallSince = Infinity;
+      this.stalled = false;
+    }
+    // A lit crystal can come from an earlier throw. Only current input counts as activity.
+    if (events & ~HintEvent.crystal) {
+      this.idleSince = time;
+      this.stallSince = Math.min(this.stallSince, time);
+      if (time - this.stallSince + TIME_EPSILON >= STALL_DELAY) this.stalled = true;
+    }
+    this.showDirection = !atExit
+      && (this.stalled || time - this.idleSince + TIME_EPSILON >= IDLE_DELAY);
     this.active = this.choose(time, x, y, atExit, nearLever);
   }
 
