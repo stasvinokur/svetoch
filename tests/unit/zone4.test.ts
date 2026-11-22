@@ -152,7 +152,7 @@ test("ghost input exits the tunnel and reaches the credits without respawning in
   input.actions = 0;
   game.simulate(dt);
   expect(credits.phase).toBe("rolling");
-  credits.step(credits.duration, false);
+  credits.scroll(0, 900, 900, false, true);
   expect(credits.phase).toBe("thanks");
 });
 

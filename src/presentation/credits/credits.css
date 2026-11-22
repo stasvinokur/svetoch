@@ -8,7 +8,7 @@
   font: 1rem / 1.55 var(--sv-font-ui, system-ui, sans-serif);
 }
 
-.credits-panel[hidden] { display: none; }
+.credits-panel[hidden], .credits-panel button[hidden] { display: none; }
 
 .credits-scroll {
   inset: 0;
@@ -18,18 +18,35 @@
   pointer-events: none;
 }
 
+.credits-scroll.is-viewing {
+  z-index: 5;
+  background: var(--sv-night);
+  pointer-events: auto;
+}
+
 .credits-viewport {
   position: absolute;
   inset: 0 auto 0 var(--credits-left);
   width: var(--credits-width);
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   mask-image: linear-gradient(transparent, var(--sv-text, #eef2f8) 10% 86%, transparent);
   pointer-events: auto;
+  touch-action: pan-y pinch-zoom;
 }
 
-.credits-viewport:focus-within { scrollbar-width: thin; mask-image: none; }
+.credits-viewport:is(:hover, :focus-within) { mask-image: none; }
+
+.is-viewing .credits-viewport {
+  inset: var(--game-top) var(--game-right) calc(var(--game-bottom) + 3.5rem) var(--game-left);
+  width: auto;
+  max-width: 40rem;
+  margin-inline: auto;
+  mask-image: none;
+}
+
+.is-viewing .credits-text { padding-block: 1rem; }
 
 .credits-text {
   display: grid;
@@ -78,6 +95,8 @@
   max-width: calc(100% - 1.5rem);
   pointer-events: auto;
 }
+
+.is-viewing .credits-actions { right: var(--game-right); bottom: var(--game-bottom); }
 
 .credits-panel button {
   display: inline-flex;

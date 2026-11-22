@@ -20,10 +20,14 @@ export class TitleScreen {
   private readonly root = document.createElement("section");
   private readonly button: HTMLButtonElement;
   private readonly picker: HTMLButtonElement;
+  private readonly credits: HTMLButtonElement;
   private readonly qualityLabel: HTMLElement;
   private readonly quality: HTMLElement;
   private openPicker?: () => void;
+  private openCredits?: (opener: HTMLButtonElement) => void;
   private pickerRequested = false;
+  private pickerOpen = false;
+  private covered = false;
   private preset: LightingPreset | undefined;
   private hasFps = false;
   requested = false;
@@ -42,6 +46,8 @@ export class TitleScreen {
               aria-keyshortcuts="Enter"><span>Начать</span><kbd aria-hidden="true" class="sv-key">Enter</kbd></button>
             <button type="button" class="sv-button sv-button--ghost intro-picker" aria-controls="game-menu"
               aria-expanded="false">Выбрать зону</button>
+            <button type="button" class="sv-button sv-button--ghost intro-credits" aria-haspopup="dialog"
+              disabled>Титры</button>
           </div>
           <ul class="intro-features">
             <li class="sv-glass">
@@ -76,11 +82,13 @@ export class TitleScreen {
     this.qualityLabel = this.root.querySelector(".intro-quality-label")!;
     this.button = this.root.querySelector(".intro-start")!;
     this.picker = this.root.querySelector(".intro-picker")!;
+    this.credits = this.root.querySelector(".intro-credits")!;
     this.button.addEventListener("click", this.requestStart);
     this.picker.addEventListener("click", () => {
       this.pickerRequested = true;
       this.openPicker?.();
     });
+    this.credits.addEventListener("click", () => this.openCredits?.(this.credits));
 
     const controls = this.root.querySelector("dl")!;
     for (const [action, ...bindings] of CONTROLS) {
@@ -112,8 +120,19 @@ export class TitleScreen {
     if (this.pickerRequested && !this.requested && this.visible) open();
   }
 
+  bindCredits(open: (opener: HTMLButtonElement) => void): void {
+    this.openCredits = open;
+    this.credits.disabled = this.requested;
+  }
+
+  setCovered(covered: boolean): void {
+    this.covered = covered;
+    this.root.inert = covered || this.pickerOpen;
+  }
+
   setPickerOpen(open: boolean): void {
-    this.root.inert = open;
+    this.pickerOpen = open;
+    this.root.inert = open || this.covered;
     this.picker.setAttribute("aria-expanded", String(open));
     if (!open) this.picker.focus({ preventScroll: true });
   }
@@ -146,7 +165,7 @@ export class TitleScreen {
     if (this.requested || !event.isTrusted) return;
     this.requested = true;
     this.startAudio();
-    this.button.disabled = this.picker.disabled = true;
+    this.button.disabled = this.picker.disabled = this.credits.disabled = true;
     this.button.setAttribute("aria-label", "Загрузка пещеры…");
     this.button.firstElementChild!.textContent = "Загрузка пещеры…";
   };

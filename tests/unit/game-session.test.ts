@@ -57,6 +57,22 @@ test("the title enables audio at the gesture and simulation once the game is rea
   expect(session.handle("title-dismissed")).toBe(true);
 });
 
+test.each(["title-shown", "menu-opened"] as const)("closing credits preserves the pause from %s", (source) => {
+  const session = autoSession();
+  session.handle(source);
+  session.handle("credits-opened");
+  expect(session.handle("credits-closed")).toBe(false);
+  expect(session).toMatchObject({ simulation: false, sound: false, gameInput: false, render: true });
+});
+
+test("viewing credits from the game pauses it until the viewer is closed", () => {
+  const session = autoSession();
+  session.handle("credits-opened");
+  expect(session).toMatchObject({ simulation: false, sound: false, gameInput: false, render: true });
+  expect(session.handle("credits-closed")).toBe(true);
+  expect(session).toMatchObject({ simulation: true, sound: true, gameInput: true });
+});
+
 test("the zone ending freezes quality while audio cues still step", () => {
   const session = autoSession();
   session.handle("zone-finished");

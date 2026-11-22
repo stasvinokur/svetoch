@@ -350,7 +350,8 @@ function startRadiance({
   window.addEventListener("blur", clearCursor);
   const navigation = new ZoneNavigation(loadPlayableZone, activateZone);
   const menu = game && !params.has("bench") ? new GameMenu(screen, displayVersion, {
-    toggle: toggleMenu, restart: restartZone, chooseZone, choosePreset: setGamePreset, chooseFormat: setGameFormat,
+    toggle: toggleMenu, restart: restartZone, openCredits, chooseZone,
+    choosePreset: setGamePreset, chooseFormat: setGameFormat,
   }) : null;
   const hud = menu ? null : new SandboxHud(screen, QUALITY_STEPS[step], forceByte, guess.software, recording, !game);
   const zoneHud = menu ? new ZoneHud(screen.stage, chooseZone, chooseFireColor, toggleSound) : null;
@@ -409,7 +410,7 @@ function startRadiance({
       if (game?.progress.finished && !session.zoneFinished) updateSession("zone-finished");
       hud?.countFrame();
       if (game && zoneHud) zoneHud.setColor(game.selectedColor);
-      credits?.update(game?.credits, !consolePanel?.isOpen() && !xray.isOpen);
+      updateCredits();
       if (touch) syncTouch();
       if (bench) {
         bench.recordFrame(metrics.cpuMs, frame.emitterCount, game?.crystals.activeCount ?? 0);
@@ -445,7 +446,10 @@ function startRadiance({
 
   function syncLoop(): void {
     if (!startup.failed && session.render && !bench?.completed) loop.start();
-    else loop.stop();
+    else {
+      loop.stop();
+      updateCredits();
+    }
   }
 
   function updateGameHud(): void {
@@ -631,7 +635,7 @@ function startRadiance({
     if (session.calibration && hasFrame && !prepared) prepare();
     if (session.render && hasFrame && prepared && title && session.awaitingStart && !navigation.loading) {
       title.dismiss();
-      zoneHud?.setBlocked(false);
+      syncOverlayBlocking();
       updateSession("title-dismissed");
       canvas.focus({ preventScroll: true });
     }
@@ -695,6 +699,37 @@ function startRadiance({
     xrayToggle.setAttribute("aria-label", "F1 Рентген");
   }
 
+  function syncOverlayBlocking(): void {
+    const viewing = credits?.viewing ?? false;
+    const blocked = viewing || !!title?.visible || !!menu?.isOpen;
+    canvas.inert = blocked;
+    zoneHud?.setBlocked(blocked);
+    credits?.setCovered(blocked);
+    title?.setCovered(viewing);
+    menu?.setCovered(viewing);
+  }
+
+  function updateCredits(): void {
+    credits?.update(game?.credits, session.render && overlaysAvailable() && !consolePanel?.isOpen() && !xray.isOpen);
+  }
+
+  function openCredits(opener: HTMLButtonElement): void {
+    if (!credits || credits.viewing || navigation.loading) return;
+    updateSession("credits-opened");
+    credits.openView(opener);
+    syncOverlayBlocking();
+    updateGameHud();
+  }
+
+  function closeCredits(): void {
+    if (!credits?.viewing) return;
+    const opener = credits.closeView();
+    updateSession("credits-closed");
+    syncOverlayBlocking();
+    opener?.focus({ preventScroll: true });
+    updateGameHud();
+  }
+
   function setMenuOpen(open: boolean): void {
     if (!menu || !game) return;
     const fromTitle = !!title?.visible;
@@ -704,10 +739,9 @@ function startRadiance({
       menu.mute.checked = zoneAudio?.isMuted ?? false;
     }
     if (fromTitle && open) title!.setPickerOpen(true);
-    canvas.inert = fromTitle || open;
-    zoneHud?.setBlocked(fromTitle || open);
     menu.show(open, fromTitle);
     updateSession(open ? "menu-opened" : "menu-closed");
+    syncOverlayBlocking();
     if (!open && fromTitle && wasOpen) title!.setPickerOpen(false);
     if (!open && !fromTitle) canvas.focus({ preventScroll: true });
     updateGameHud();
@@ -717,7 +751,7 @@ function startRadiance({
     if (!game || navigation.loading) return;
     consolePanel?.reset();
     game.restart();
-    credits?.update(game.credits);
+    updateCredits();
     updateSession("zone-started");
     renderer.resetLightingHistory();
     setMenuOpen(false);
@@ -741,7 +775,7 @@ function startRadiance({
     xrayState.invalidateSync();
     xray.resetMeasurements();
     zoneHud?.setZone(parsePlayableZone(zone.definition.id), completedZones);
-    credits?.update(game.credits);
+    updateCredits();
     exposeZone(game);
   }
 
@@ -761,7 +795,7 @@ function startRadiance({
 
   function skipCredits(): void {
     game?.credits?.skip();
-    credits?.update(game?.credits);
+    updateCredits();
   }
 
   function chooseZone(id: PlayableZone): void {
@@ -789,7 +823,8 @@ function startRadiance({
   }
 
   function toggleMenu(): void {
-    if (title?.visible) {
+    if (credits?.viewing) closeCredits();
+    else if (title?.visible) {
       if (menu?.isOpen) setMenuOpen(false);
     } else if (consolePanel?.isOpen()) consolePanel.close();
     else if (xray.isOpen) xray.close();
@@ -910,8 +945,9 @@ function startRadiance({
   if (game && zoneHud && menu) {
     consolePanel = mountPythonConsole(screen, zoneHud.panel, () => game!, overlaysAvailable,
       (open) => updateSession(open ? "console-opened" : "console-closed"), scriptSnapshot, applyScript, resetScript);
-    credits = new CreditsOverlay(screen.stage, creditsContent, skipCredits, () => chooseZone("zone1"),
-      () => xray.showView("final"), () => consolePanel?.open());
+    credits = new CreditsOverlay(screen.stage, creditsContent, clock, skipCredits, () => chooseZone("zone1"),
+      () => xray.showView("final"), () => consolePanel?.open(), openCredits, closeCredits);
+    title?.bindCredits(openCredits);
     if (touchInput) {
       const syncTouchMode = (active: boolean): void => {
         screen.main.classList.toggle("touch-device", active);
@@ -935,8 +971,10 @@ function startRadiance({
     });
     menu.volume.addEventListener("input", () => zoneAudio?.setVolume(menu.volume.valueAsNumber / 100));
     window.addEventListener("keydown", (event) => {
-      if (event.isComposing || event.defaultPrevented || (title?.visible && !menu.isOpen)) return;
+      if (event.isComposing || event.defaultPrevented) return;
       const action = actionForCode(event.code);
+      if (credits?.viewing && action !== InputAction.menu) return;
+      if (title?.visible && !menu.isOpen && !credits?.viewing) return;
       if (event.code === "Tab" && document.activeElement === canvas && overlaysAvailable()
           && game?.credits && game.credits.phase !== "waiting") {
         event.preventDefault();
@@ -1001,8 +1039,9 @@ function startRadiance({
     }
     updateSession(rendererEvent(state, context.failureSource));
     if (state === "failed") {
+      closeCredits();
       title?.dismiss();
-      zoneHud?.setBlocked(!!menu?.isOpen);
+      syncOverlayBlocking();
       updateSession("title-dismissed");
     }
     screen.onStateChange(state);

@@ -83,6 +83,53 @@ def test_pause_menu_shows_route_and_selectable_quality_and_format(demo_url, gi_p
     assert errors == []
 
 
+def test_credits_return_to_title_and_pause_menu_without_changing_zone(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?zone=zone3&q=potato&fmt=8")
+    title = page.get_by_role("region", name="Светоч", exact=True)
+    menu = page.get_by_role("dialog", name="Меню", exact=True)
+    credits = page.get_by_role("dialog", name="Титры", exact=True)
+    text = credits.get_by_role("region", name="Текст титров", exact=True)
+    title_credits = title.get_by_role("button", name="Титры", exact=True)
+    title_credits.click(timeout=TIMEOUT)
+    expect(text).to_be_focused()
+    expect(text.get_by_role("heading", name="Техника", exact=True)).to_have_count(1)
+    text.press("End")
+    page.wait_for_function("document.querySelector('.credits-viewport').scrollTop > 0")
+    credits.get_by_role("button", name="Закрыть титры", exact=True).click()
+    expect(credits).to_be_hidden()
+    expect(title_credits).to_be_focused()
+    assert page.evaluate("window.__SVETOCH_ZONE__.elapsed") == 0
+
+    title.get_by_role("button", name="Начать", exact=True).click()
+    page.wait_for_function("window.__SVETOCH_ZONE__.elapsed > 0.25", timeout=TIMEOUT)
+    page.keyboard.press("Escape")
+    menu_credits = menu.get_by_role("button", name="Титры", exact=True)
+    paused_state = """() => {
+        const { id, elapsed, playerX, playerY } = window.__SVETOCH_ZONE__;
+        return [id, elapsed, playerX, playerY];
+    }"""
+    before = page.evaluate(paused_state)
+    assert before[0] == "zone3"
+    menu_credits.click()
+    expect(text).to_be_focused()
+    expect(text).to_have_js_property("scrollTop", 0)
+    page.keyboard.press("KeyR")
+    page.keyboard.press("KeyD")
+    frames = page.evaluate("window.giProbe.frames")
+    page.wait_for_function("(frames) => window.giProbe.frames >= frames + 3", arg=frames, timeout=TIMEOUT)
+    assert page.evaluate(paused_state) == before
+
+    page.keyboard.press("Escape")
+    expect(credits).to_be_hidden()
+    expect(menu_credits).to_be_focused()
+    assert page.evaluate(paused_state) == before
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    page.wait_for_function("(elapsed) => window.__SVETOCH_ZONE__.elapsed > elapsed", arg=before[1], timeout=TIMEOUT)
+    assert errors == []
+
+
 def test_landscape_phone_fills_viewport_and_gets_touch_hint(demo_url, mobile_page):
     page = mobile_page()
     page.goto(f"{demo_url}?skipintro=1&q=potato&fmt=8")

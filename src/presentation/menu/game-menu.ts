@@ -13,6 +13,7 @@ type GamePreset = LightingPreset | "auto";
 interface MenuActions {
   readonly toggle: () => void;
   readonly restart: () => void;
+  readonly openCredits: (opener: HTMLButtonElement) => void;
   readonly chooseZone: (zone: PlayableZone) => void;
   readonly choosePreset: (preset: GamePreset) => void;
   readonly chooseFormat: (format: GameFormat) => void;
@@ -108,7 +109,9 @@ export class GameMenu {
     this.subtitle = this.root.querySelector(".menu-progress")!;
     this.resume = button("Продолжить", actions.toggle, "sv-button sv-button--primary");
     this.restart = button("Заново", actions.restart, "sv-button sv-button--ghost");
-    this.root.querySelector(".game-menu-actions")!.append(this.restart, this.resume);
+    const credits = button("Титры", () => actions.openCredits(credits), "sv-button sv-button--ghost");
+    credits.setAttribute("aria-haspopup", "dialog");
+    this.root.querySelector(".game-menu-actions")!.append(credits, this.restart, this.resume);
 
     const zones = this.root.querySelector(".menu-zones")!;
     for (const id of PLAYABLE_ZONES) {
@@ -168,6 +171,8 @@ export class GameMenu {
   get isOpen(): boolean { return !this.root.hidden; }
 
   mountToggle(parent: HTMLElement): void { parent.append(this.toggle); }
+
+  setCovered(covered: boolean): void { this.root.inert = covered; }
 
   setQuality(preset: LightingPreset, step: QualityStep, auto: boolean): void {
     this.presets[auto ? "auto" : preset].checked = true;

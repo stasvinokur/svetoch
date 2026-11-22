@@ -69,8 +69,24 @@ def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page
     text = credits.get_by_role("region", name="Текст титров")
     expect(text).to_have_js_property("scrollTop", 0)
     text.press("End")
-    page.wait_for_function("document.querySelector('.credits-viewport').scrollTop > 0")
+    page.wait_for_function("""() => {
+        const text = document.querySelector('.credits-viewport');
+        return text.scrollTop > 0 && text.scrollTop + text.clientHeight >= text.scrollHeight - 1;
+    }""")
+    elapsed = page.evaluate("window.__SVETOCH_ZONE__.elapsed")
+    page.wait_for_function("(t) => window.__SVETOCH_ZONE__.elapsed >= t + 2.5", arg=elapsed, timeout=45_000)
+    expect(credits).to_be_visible()
+
+    text.press("Home")
+    expect(text).to_have_js_property("scrollTop", 0)
+    page.emulate_media(reduced_motion="no-preference")
+    text.hover()
     credits.get_by_role("button", name="Пропустить").focus()
+    elapsed = page.evaluate("window.__SVETOCH_ZONE__.elapsed")
+    page.wait_for_function("(t) => window.__SVETOCH_ZONE__.elapsed >= t + 2.5", arg=elapsed, timeout=45_000)
+    expect(text).to_have_js_property("scrollTop", 0)
+    page.mouse.move(0, 0)
+    page.wait_for_function("document.querySelector('.credits-viewport').scrollTop > 0", timeout=45_000)
     x = page.evaluate("window.__SVETOCH_ZONE__.playerX")
     page.keyboard.down("KeyA")
     try:
@@ -102,6 +118,17 @@ def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page
     page.keyboard.press("Escape")
     expect(console).to_be_hidden()
     expect(thanks.locator(":focus")).to_have_count(1)
+
+    replay = thanks.get_by_role("button", name="Титры", exact=True)
+    replay.click()
+    viewer = page.get_by_role("dialog", name="Титры", exact=True)
+    replay_text = viewer.get_by_role("region", name="Текст титров", exact=True)
+    expect(replay_text).to_be_focused()
+    expect(replay_text).to_have_js_property("scrollTop", 0)
+    expect(thanks).to_be_hidden()
+    viewer.get_by_role("button", name="Закрыть титры", exact=True).click()
+    expect(viewer).to_be_hidden()
+    expect(replay).to_be_focused()
 
     page.keyboard.press("KeyR")
     page.wait_for_function("window.__SVETOCH_ZONE__?.id === 'zone1'", timeout=45_000)
