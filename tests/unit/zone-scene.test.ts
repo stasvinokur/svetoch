@@ -47,6 +47,7 @@ test("loads the baked world and validates the version, dimensions, material IDs 
   expect([zone.world.pixels[340 * width + 60], zone.world.pixels[360 * width + 100],
     zone.world.pixels[360 * width + 1400], zone.world.pixels[70 * width + 706]]).toEqual([0, 1, 4, 6]);
   expect(zone.definition.spawn).toEqual({ x: 60, y: 352 });
+  expect(zone.definition.exit).toEqual(manifest.exit);
   expect(zone.definition.checkpoints).toHaveLength(6);
   expect(zone.definition.lights[0].flicker).toEqual({ amount: 0.18, hz: 4 });
   expect(zone.definition.pools[0].material).toBe(zone.liquid);
@@ -64,6 +65,26 @@ test("loads the baked world and validates the version, dimensions, material IDs 
   corrupt[0] = 255;
   await expect(loadMemoryZone(manifest, width, height, corrupt)).rejects.toThrow("ID материала 255");
 });
+
+test("loads exit width and approach hints for a zone with an arbitrary id", async () => {
+  const { width, height, pixels } = await baked;
+  const zone = await loadMemoryZone({
+    ...manifest, id: "custom",
+    exit: { ...manifest.exit, halfWidth: 36 },
+    hints: [{ ...manifest.hints[0], kind: "exitApproach" }],
+  }, width, height, pixels);
+  expect(zone.definition.exit).toEqual({ ...manifest.exit, halfWidth: 36 });
+  expect(zone.definition.hints[0].kind).toBe("exitApproach");
+});
+
+test.each([0, -1, Infinity, NaN, null, true, "36", manifest.width + 1])(
+  "rejects invalid exit width %s in a baked manifest",
+  async (halfWidth) => {
+    const { width, height, pixels } = await baked;
+    await expect(loadMemoryZone({ ...manifest, exit: { ...manifest.exit, halfWidth } },
+      width, height, pixels)).rejects.toThrow("exit.halfWidth");
+  },
+);
 
 test("handles number keys, signed wheel steps and world-space pointer aim", async () => {
   const input = new RecordedInput();

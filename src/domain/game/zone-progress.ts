@@ -22,6 +22,7 @@ export function touchesLava(player: Player, terrain: Terrain, material: number):
 
 export class ZoneProgress {
   checkpoint: ZonePoint;
+  private readonly exitHalfWidth: number;
   private previousCheckpoint?: ZonePoint;
   finished = false;
   atExit = false;
@@ -32,6 +33,7 @@ export class ZoneProgress {
     private readonly hazardAt?: (player: Player, x: number, feet: number) => boolean,
   ) {
     this.checkpoint = zone.spawn;
+    this.exitHalfWidth = zone.exit.halfWidth ?? EXIT_X;
   }
 
   reset(): void {
@@ -55,7 +57,7 @@ export class ZoneProgress {
         this.checkpoint = point;
       }
     }
-    this.atExit = touches(player, this.zone.exit, EXIT_X, EXIT_Y);
+    this.atExit = touches(player, this.zone.exit, this.exitHalfWidth, EXIT_Y);
     if (this.atExit && interact) this.finished = true;
     return false;
   }

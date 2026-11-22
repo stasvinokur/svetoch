@@ -6,6 +6,7 @@ import { ZoneScene } from "@app/game/zone-scene";
 import type { InputSource } from "@app/ports/input-source";
 import type { LightProbe } from "@app/ports/light-probe";
 import { FIXED_STEP_SECONDS as dt } from "@domain/engine/sim/fixed-step";
+import { BLOCK_SIZE } from "@domain/game/zone";
 import { decodeMaterialPng } from "@infra/browser/material-png";
 import { config, loadMemoryZone } from "./zone-helpers";
 import manifest from "../../assets/zones/zone2/zone.json";
@@ -89,6 +90,67 @@ test("E reaches the first grotto crystal from across the floor under its hint", 
     expect(scene.crystals.charge[0], `strike from x=${x}`).toBeCloseTo(0.85);
     expect(scene.hints.active).toBeNull();
   }
+});
+
+test("grotto data guides players up to the lit threshold even if the zone is renamed", async () => {
+  const input = new GhostInput();
+  const grotto = new ZoneScene(await loadBaked(grottoPath, { ...manifest, id: "custom" }), config, input, 0);
+  expect(grotto.zone.definition.exit.halfWidth).toBe(36);
+
+  for (const [x, y] of [[270, 38], [280, 37], [288.5, 36]]) {
+    grotto.player.resetAt(x * BLOCK_SIZE, y * BLOCK_SIZE);
+    input.pressed = InputAction.interact;
+    grotto.simulate(dt);
+    expect(grotto.hints.active).toBe("exitApproach");
+    expect(grotto.progress.atExit).toBe(false);
+    expect(grotto.progress.finished).toBe(false);
+  }
+
+  const { exit } = grotto.zone.definition;
+  grotto.player.resetAt(exit.x - 4 * BLOCK_SIZE, exit.y);
+  grotto.simulate(dt);
+  expect(grotto.hints.active).toBe("action");
+  expect(grotto.progress.atExit).toBe(true);
+  input.pressed = InputAction.interact;
+  grotto.simulate(dt);
+  expect(grotto.progress.finished).toBe(true);
+
+  const cave = new ZoneScene(await loadBaked(cavePath, caveManifest), config, null, 0);
+  const caveExit = cave.zone.definition.exit;
+  cave.player.resetAt(caveExit.x - 4 * BLOCK_SIZE, caveExit.y);
+  cave.simulate(dt);
+  expect(cave.progress.atExit).toBe(false);
+});
+
+test("an unlit high crystal teaches throwing after the player strikes the first crystal", async () => {
+  const input = new GhostInput();
+  const scene = new ZoneScene(await loadBaked(), config, input, 0);
+  scene.player.resetAt(scene.crystals.x[0], scene.zone.definition.spawn.y);
+  input.pressed = InputAction.interact;
+  scene.simulate(dt);
+  expect(scene.hints.crystalHintUsed).toBe(true);
+  expect(scene.hints.active).toBeNull();
+
+  const high = 1;
+  const x = scene.crystals.x[high];
+  const floor = scene.zone.definition.spawn.y;
+  scene.player.resetAt(x - 6 * BLOCK_SIZE, floor);
+  scene.simulate(dt);
+  expect(scene.hints.active).toBeNull();
+
+  scene.player.resetAt(x, floor);
+  input.pressed = InputAction.interact;
+  scene.simulate(dt);
+  expect(scene.hints.active).toBe("highCrystal");
+  expect(scene.crystals.strength[high]).toBe(0);
+
+  const probe = new RecordedLight();
+  probe.first = high;
+  probe.brightness = 0.8;
+  scene.probe = probe;
+  scene.simulate(dt);
+  expect(scene.crystals.strength[high]).toBeGreaterThan(0);
+  expect(scene.hints.active).toBeNull();
 });
 
 test("nearby flare light retires the crystal hint through the zone scene", async () => {

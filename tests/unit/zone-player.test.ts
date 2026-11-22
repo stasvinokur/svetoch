@@ -171,6 +171,37 @@ test("touching a checkpoint updates the immediate respawn, and E completes only 
   expect(progress.finished).toBe(true);
 });
 
+test.each([
+  { id: "custom", halfWidth: undefined, range: 20 },
+  { id: "zone2", halfWidth: undefined, range: 20 },
+  { id: "custom", halfWidth: 36, range: 36 },
+])("exit width comes from data or defaults to 20 pixels ($id, $halfWidth)", ({ id, halfWidth, range }) => {
+  const { world, terrain, water } = terrainFixture();
+  world.fillRect(0, 80, world.width, 40, 1);
+  const definition = zoneFixture();
+  const zone = { ...definition, id, exit: { ...definition.exit, halfWidth } };
+  const player = new Player(config, zone.spawn, terrain, water);
+  const progress = new ZoneProgress(zone);
+
+  for (const side of [-1, 1]) {
+    player.resetAt(zone.exit.x + side * (range + 0.1), zone.exit.y);
+    progress.update(player, true);
+    expect(progress.atExit).toBe(false);
+    expect(progress.finished).toBe(false);
+    player.resetAt(zone.exit.x + side * range, zone.exit.y);
+    progress.update(player, false);
+    expect(progress.atExit).toBe(true);
+    expect(progress.finished).toBe(false);
+  }
+  player.resetAt(zone.exit.x, zone.exit.y - 15);
+  progress.update(player, true);
+  expect(progress.atExit).toBe(false);
+  expect(progress.finished).toBe(false);
+  player.reset(zone.exit);
+  progress.update(player, true);
+  expect(progress.finished).toBe(true);
+});
+
 test("a blocked checkpoint uses the nearest position above it that fits the whole hitbox", () => {
   const { world, terrain, water } = terrainFixture();
   world.fillRect(0, 80, world.width, 40, 1);

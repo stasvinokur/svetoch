@@ -1,12 +1,10 @@
 import { hintText, type HintPolicy } from "@app/game/hint-policy";
-import type { HintKind } from "@domain/game/zone";
 import "./hints.css";
 
 export class ZoneHints {
   private readonly hint = document.createElement("p");
   private readonly direction = document.createElement("p");
-  private active: HintKind | null = null;
-  private touch = false;
+  private copy: ReturnType<typeof hintText> | null = null;
 
   constructor(stage: HTMLElement) {
     this.hint.className = "zone-hint sv-glass";
@@ -20,14 +18,14 @@ export class ZoneHints {
 
   update(policy: HintPolicy, visible: boolean, touch: boolean): void {
     const active = visible ? policy.active : null;
-    if (active !== this.active || touch !== this.touch) {
-      this.active = active;
-      this.touch = touch;
-      this.hint.hidden = active === null;
+    const copy = active === null ? null : hintText(active, touch);
+    if (copy !== this.copy) {
+      this.copy = copy;
+      this.hint.hidden = copy === null;
       this.hint.classList.toggle("zone-hint-pulse", active === "throw");
-      if (active !== null) {
+      if (copy !== null) {
         this.hint.replaceChildren();
-        for (const part of hintText(active, touch)) {
+        for (const part of copy) {
           if (typeof part === "string") this.hint.append(part);
           else {
             const key = document.createElement("kbd");

@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from tools.level.format import PACK_LIMIT, LevelError, Point, Raster, parse_entities, parse_player
+from tools.level.format import PACK_LIMIT, LevelError, Point, Raster, parse_entities, parse_player, zone_json
 from tools.level.io import bake_directory, load_materials
 from tools.level.raster import upscale, validate_thickness
 from tools.level.validate import validate_entities
@@ -103,6 +103,7 @@ def test_walks_off_a_ledge_and_falls_even_without_headroom_to_jump(materials, pl
      "hints\\[0\\] rectangle overlaps solid material"),
     ({"hints": [{"x": 9, "y": 4, "width": 2, "height": 1, "kind": "jump"}]},
      "hints\\[0\\] rectangle outside the zone"),
+    ({"exit": {"x": 8.5, "y": 6, "halfWidth": 11}}, "exit.halfWidth exceeds zone width"),
 ])
 def test_rejects_entities_outside_or_in_solid_material(materials, player, fields, message):
     layout = terrain(10, 9, lambda x, y: y >= 6)
@@ -235,6 +236,42 @@ def test_rejects_invalid_entity_fields(value, message):
         parse_entities(data)
 
 
+@pytest.mark.parametrize("half_width", [0, -1, True, "4.5", None, float("inf"), float("nan")])
+def test_rejects_invalid_exit_half_width(half_width):
+    source = entities((1.5, 6), (8.5, 6))
+    source["exit"]["halfWidth"] = half_width
+    with pytest.raises(LevelError, match=r"exit\.halfWidth"):
+        parse_entities(source)
+
+
+@pytest.mark.parametrize("half_width", [None, 4.5])
+def test_serializes_optional_exit_width_and_approach_hint(half_width):
+    source = entities((1.5, 6), (8.5, 6),
+                      hints=[{"x": 6, "y": 4, "width": 2, "height": 2, "kind": "exitApproach"}])
+    if half_width is not None:
+        source["exit"]["halfWidth"] = half_width
+    parsed = parse_entities(source)
+    assert parsed.exit.half_width == half_width
+    raster = Raster(80, 72, bytes(80 * 72))
+    manifest = json.loads(zone_json("sample", raster, parsed, "materials.json"))
+    expected = {"x": 68, "y": 48}
+    if half_width is not None:
+        expected["halfWidth"] = 36
+    assert manifest["exit"] == expected
+    assert manifest["hints"] == [{"x": 48, "y": 32, "width": 16, "height": 16, "kind": "exitApproach"}]
+
+
+def test_validates_approach_hints_on_the_authored_grid(materials, player):
+    layout = terrain(10, 9, lambda x, y: y >= 6)
+    hint = {"x": 6, "y": 4, "width": 2, "height": 2, "kind": "exitApproach"}
+    source = entities((1.5, 6), (8.5, 6), hints=[hint])
+    source["exit"]["halfWidth"] = 4.5
+    validate_entities(layout, materials, parse_entities(source), player)
+    hint["height"] = 3
+    with pytest.raises(LevelError, match=r"hints\[0\] rectangle overlaps solid material"):
+        validate_entities(layout, materials, parse_entities(source), player)
+
+
 @pytest.mark.parametrize(("crystal", "message"), [
     ({"x": 4.5, "y": 10, "color": "#a04dff", "radius": 0.5}, r"crystals\[0\] outside the zone"),
     ({"x": 4.5, "y": 7, "color": "#a04dff", "radius": 0.5}, r"crystals\[0\] inside occluding material"),
@@ -268,6 +305,8 @@ def test_bakes_grotto_crystals_to_world_pixels(tmp_path):
         for crystal in expected["crystals"]
     ]
     assert any(hint["kind"] == "crystal" for hint in manifest["hints"])
+    assert manifest["exit"] == {"x": 2348, "y": 288, "halfWidth": 36}
+    assert any(hint["kind"] == "exitApproach" for hint in manifest["hints"])
     assert sum(path.stat().st_size for path in out.iterdir()) <= PACK_LIMIT
 
 

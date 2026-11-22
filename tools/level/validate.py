@@ -94,6 +94,8 @@ def validate_entities(layout: Raster, materials: dict[int, Material],
                       entities: Entities, player: PlayerPhysics) -> None:
     half_width = player.width / 2
     grid = CollisionGrid(layout, materials, half_width)
+    if entities.exit.half_width is not None and entities.exit.half_width > grid.width:
+        raise LevelError(f"exit.halfWidth exceeds zone width at {_location(entities.exit)}")
     if entities.pendulums and not any(
         material.name == "iron" and material.occluder and not material.solid for material in materials.values()
     ):

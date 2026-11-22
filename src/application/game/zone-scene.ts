@@ -30,6 +30,9 @@ const FIRST_THROW = 39;
 const THROW_INTERVAL = 210;
 const FLARE_INTENSITY = 14;
 const CRYSTAL_HINT_FLARE_RANGE_SQUARED = (8 * BLOCK_SIZE) ** 2;
+const HIGH_CRYSTAL_HINT_HALF_WIDTH = 5 * BLOCK_SIZE;
+// Six blocks is above the combined 3.25-block jump and 2-block strike reach.
+const HIGH_CRYSTAL_HINT_MIN_HEIGHT = 6 * BLOCK_SIZE;
 const FIREFLY_SPRITE_RGB = 0xd6ff5c;
 
 function inLighting(frame: RenderFrame, x: number, y: number, radius: number): boolean {
@@ -225,7 +228,7 @@ export class ZoneScene {
     const charging = this.stepCrystals(dt);
     if (!this.hints.crystalHintUsed && this.hasFlareNearChargingCrystal(charging)) events |= HintEvent.crystal;
     this.hints.update(this.time, this.player.x, this.player.y - this.player.height / 2,
-      events, this.progress.atExit && !this.dawn, lever !== undefined);
+      events, this.progress.atExit && !this.dawn, lever !== undefined, this.isBelowDarkCrystal());
     this.advanceLights(dt);
     this.stepAudio(dt);
   };
@@ -264,6 +267,17 @@ export class ZoneScene {
         const dy = flares.y[j] - crystals.y[i];
         if (dx * dx + dy * dy <= CRYSTAL_HINT_FLARE_RANGE_SQUARED) return true;
       }
+    }
+    return false;
+  }
+
+  private isBelowDarkCrystal(): boolean {
+    const { crystals, player } = this;
+    const head = player.y - player.height;
+    for (let i = 0; i < crystals.entities.length; i++) {
+      if (crystals.strength[i] <= CRYSTAL_MIN_STRENGTH
+        && Math.abs(crystals.x[i] - player.x) <= HIGH_CRYSTAL_HINT_HALF_WIDTH
+        && head - crystals.y[i] >= HIGH_CRYSTAL_HINT_MIN_HEIGHT) return true;
     }
     return false;
   }

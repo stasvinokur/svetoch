@@ -10,7 +10,7 @@ FORMAT_VERSION = 1
 PACK_LIMIT = 500_000
 ZONE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
-HINT_KINDS = {"throw", "color", "jump", "action", "crystal", "lever"}
+HINT_KINDS = {"throw", "color", "jump", "action", "exitApproach", "crystal", "lever"}
 MAX_CRYSTALS = 32
 MAX_FORGE_ENTITIES = 8
 
@@ -81,6 +81,17 @@ class Point:
 
 
 @dataclass(frozen=True)
+class Exit(Point):
+    half_width: float | None = None
+
+    def in_world_pixels(self) -> dict:
+        fields = {"x": self.x * BLOCK_SIZE, "y": self.y * BLOCK_SIZE}
+        if self.half_width is not None:
+            fields["halfWidth"] = self.half_width * BLOCK_SIZE
+        return fields
+
+
+@dataclass(frozen=True)
 class Flicker:
     amount: float
     hz: float
@@ -134,7 +145,7 @@ class Hint(Rect):
 class Entities:
     title: str
     spawn: Point
-    exit: Point
+    exit: Exit
     checkpoints: tuple[Point, ...]
     lights: tuple[Light, ...]
     pools: tuple[Pool, ...]
@@ -270,6 +281,15 @@ def _point(value, path: str, extra: str = "") -> Point:
     return Point(_number(item["x"], f"{path}.x"), _number(item["y"], f"{path}.y"))
 
 
+def _exit(value, path: str) -> Exit:
+    item = _object(value, path, "x y", optional="halfWidth")
+    return Exit(
+        _number(item["x"], f"{path}.x"),
+        _number(item["y"], f"{path}.y"),
+        _number(item["halfWidth"], f"{path}.halfWidth", positive=True) if "halfWidth" in item else None,
+    )
+
+
 def _rect(value, path: str, extra: str) -> Rect:
     point = _point(value, path, f"width height {extra}")
     return Rect(
@@ -359,7 +379,7 @@ def parse_entities(value) -> Entities:
     return Entities(
         _text(item["title"], "title"),
         _point(item["spawn"], "spawn"),
-        _point(item["exit"], "exit"),
+        _exit(item["exit"], "exit"),
         group("checkpoints", _point),
         group("lights", _light),
         group("pools", _pool),

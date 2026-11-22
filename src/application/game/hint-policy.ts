@@ -1,16 +1,19 @@
 import type { HintKind, ZoneDefinition } from "@domain/game/zone";
 import { overlaps } from "@domain/game/zone-progress";
 
+export type ActiveHint = HintKind | "highCrystal";
 type HintPart = string | { readonly key: string };
-type HintCopy = Record<HintKind, readonly HintPart[]>;
+type HintCopy = Record<ActiveHint, readonly HintPart[]>;
 
 const KEYBOARD_HINTS: HintCopy = {
   throw: [{ key: "ЛКМ" }, " или ", { key: "F" }, " — бросить огонь"],
   color: [{ key: "1–4" }, " или ", { key: "колесо" }, " — цвет огня"],
   jump: [{ key: "Пробел" }, " — прыжок. Удерживайте для высокого прыжка."],
   crystal: ["Кристалл загорается от огня рядом или удара ", { key: "E" }, " вплотную"],
+  highCrystal: ["Высокие кристаллы зажигает брошенный огонь"],
   lever: [{ key: "E" }, " — рычаг"],
-  action: [{ key: "E" }, " — выйти из пещеры"],
+  action: [{ key: "E" }, " — выход"],
+  exitApproach: ["Выход справа. Встаньте в светящийся проём"],
 };
 
 const TOUCH_HINTS: HintCopy = {
@@ -20,7 +23,7 @@ const TOUCH_HINTS: HintCopy = {
   jump: ["Кнопка ", { key: "Прыжок" }, ". Удерживайте для высокого прыжка."],
 };
 
-export function hintText(kind: HintKind, touch: boolean): readonly HintPart[] {
+export function hintText(kind: ActiveHint, touch: boolean): readonly HintPart[] {
   return (touch ? TOUCH_HINTS : KEYBOARD_HINTS)[kind];
 }
 
@@ -30,6 +33,7 @@ export const HintEvent = {
   color: 4,
   jump: 8,
   action: 16,
+  exitApproach: 16, // Retired together with the exit action.
   crystal: 32,
   lever: 64,
 } as const;
@@ -41,7 +45,7 @@ const STALL_DELAY = 18;
 const TIME_EPSILON = 1e-8;
 
 export class HintPolicy {
-  active: HintKind | null = null;
+  active: ActiveHint | null = null;
   showDirection = false;
   private readonly regionalThrow: boolean;
   private readonly regionalColor: boolean;
@@ -70,7 +74,10 @@ export class HintPolicy {
     this.stalled = false;
   }
 
-  update(time: number, x: number, y: number, events: number, atExit: boolean, nearLever = false): void {
+  update(
+    time: number, x: number, y: number, events: number, atExit: boolean,
+    nearLever = false, belowDarkCrystal = false,
+  ): void {
     if (events & HintEvent.throw && !(this.used & HintEvent.throw)) this.firstThrowAt = time;
     this.used |= events;
     const idle = time - this.idleSince + TIME_EPSILON >= IDLE_DELAY;
@@ -85,12 +92,14 @@ export class HintPolicy {
       this.stallSince = Math.min(this.stallSince, time);
       if (time - this.stallSince + TIME_EPSILON >= STALL_DELAY) this.stalled = true;
     }
-    this.showDirection = !atExit
+    this.active = this.choose(time, x, y, atExit, nearLever, belowDarkCrystal);
+    this.showDirection = !atExit && this.active !== "exitApproach"
       && (this.stalled || time - this.idleSince + TIME_EPSILON >= IDLE_DELAY);
-    this.active = this.choose(time, x, y, atExit, nearLever);
   }
 
-  private choose(time: number, x: number, y: number, atExit: boolean, nearLever: boolean): HintKind | null {
+  private choose(
+    time: number, x: number, y: number, atExit: boolean, nearLever: boolean, belowDarkCrystal: boolean,
+  ): ActiveHint | null {
     if (atExit && !(this.used & HintEvent.action)) return "action";
     const canThrow = !(this.used & HintEvent.throw) && time + TIME_EPSILON >= THROW_DELAY;
     const canColor = !(this.used & HintEvent.color)
@@ -103,6 +112,7 @@ export class HintPolicy {
       if (hint.kind === "lever" && !nearLever) continue;
       return hint.kind;
     }
+    if (belowDarkCrystal) return "highCrystal";
     if (!this.regionalThrow && canThrow) return "throw";
     if (!this.regionalColor && canColor) return "color";
     return null;

@@ -11,6 +11,10 @@ export interface ZonePoint {
   readonly y: number;
 }
 
+export interface ZoneExit extends ZonePoint {
+  readonly halfWidth?: number;
+}
+
 export interface ZoneRect extends ZonePoint {
   readonly width: number;
   readonly height: number;
@@ -29,7 +33,7 @@ export interface FireflySwarm extends ZonePoint {
   readonly towardsExit: boolean;
 }
 
-export type HintKind = "throw" | "color" | "jump" | "action" | "crystal" | "lever";
+export type HintKind = "throw" | "color" | "jump" | "action" | "exitApproach" | "crystal" | "lever";
 
 export const MAX_FORGE_ENTITIES = 8;
 
@@ -39,7 +43,7 @@ export interface ZoneDefinition {
   readonly width: number;
   readonly height: number;
   readonly spawn: ZonePoint;
-  readonly exit: ZonePoint;
+  readonly exit: ZoneExit;
   readonly checkpoints: readonly ZonePoint[];
   readonly lights: readonly ZoneLight[];
   readonly pools: readonly (ZoneRect & { readonly material: number })[];

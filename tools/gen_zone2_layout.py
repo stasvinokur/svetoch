@@ -62,6 +62,14 @@ def generate(ids: dict[str, int]) -> Raster:
             edge = floor * WIDTH + x
             cells[edge:edge + 3] = bytes([glow]) * 3
 
+    # Trace the exit alcove on the existing rock, from its threshold to the canopy.
+    for x in range(289, 299):
+        ceiling_edge = 29 if x == 289 else 28
+        cells[ceiling_edge * WIDTH + x] = glow
+        cells[36 * WIDTH + x] = glow
+    for y in range(29, 36):
+        cells[y * WIDTH + 298] = glow
+
     # A hanging stone divider shadows the first crystal from the entrance.
     for x in range(18, 22):
         for y in range(37, 42):

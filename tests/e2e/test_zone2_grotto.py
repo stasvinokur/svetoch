@@ -55,6 +55,45 @@ def test_grotto_points_to_exit_when_player_walks_back_and_forth(demo_url, gi_pag
     assert errors == []
 
 
+def test_grotto_guides_players_up_the_exit_ledge(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?zone=zone2&q=potato&fmt=8&skipintro=1")
+    page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    page.locator("canvas").focus()
+
+    # Skip the rest of the route and start below the last step.
+    page.keyboard.press("Backquote")
+    prompt = page.get_by_role("textbox", name="Код Python")
+    prompt.fill("player.teleport(280, 37)")
+    prompt.press("Enter")
+    expect(page.get_by_role("log").get_by_text("Команды приняты", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    page.wait_for_function("window.__SVETOCH_ZONE__.playerX === 2240", timeout=25_000)
+
+    approach = page.get_by_text("Выход справа. Встаньте в светящийся проём", exact=True)
+    action = page.get_by_text("E — выход", exact=True)
+    finished = page.get_by_role("heading", name="Зона пройдена", exact=True)
+    expect(approach).to_be_visible()
+    expect(action).to_be_hidden()
+    page.keyboard.press("KeyE")
+
+    page.keyboard.down("KeyD")
+    page.keyboard.down("Space")
+    try:
+        page.wait_for_function("window.__SVETOCH_ZONE__.playerX >= 2320", timeout=30_000)
+    finally:
+        page.keyboard.up("Space")
+        page.keyboard.up("KeyD")
+
+    expect(approach).to_be_hidden()
+    expect(action).to_be_visible()
+    expect(finished).to_be_hidden()
+    page.keyboard.press("KeyE")
+    expect(finished).to_be_visible()
+    expect(page.get_by_role("button", name="Дальше → III. Лавовая кузня", exact=True)).to_be_visible()
+    assert errors == []
+
+
 def test_crystal_lights_the_back_wall_after_the_flare_expires(demo_url, gi_page):
     page, errors = gi_page
     page.goto(f"{demo_url}?zone=zone2&q=potato&fmt=8&skipintro=1")

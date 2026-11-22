@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
-import { HintEvent, HintPolicy, hintText } from "@app/game/hint-policy";
-import type { HintKind, ZoneDefinition } from "@domain/game/zone";
+import { HintEvent, HintPolicy, hintText, type ActiveHint } from "@app/game/hint-policy";
+import type { ZoneDefinition } from "@domain/game/zone";
+
+const plain = (kind: ActiveHint, touch: boolean): string => hintText(kind, touch)
+  .map(part => typeof part === "string" ? part : part.key).join("");
 
 test("the same hint describes the control available in each input mode", () => {
-  const plain = (kind: HintKind, touch: boolean): string => hintText(kind, touch)
-    .map(part => typeof part === "string" ? part : part.key).join("");
   expect(plain("throw", false)).toBe("ЛКМ или F — бросить огонь");
   expect(plain("throw", true)).toBe("Коснитесь сцены — бросить огонь");
   expect(plain("color", false)).toBe("1–4 или колесо — цвет огня");
@@ -14,9 +15,16 @@ test("the same hint describes the control available in each input mode", () => {
   expect(plain("crystal", false)).toBe("Кристалл загорается от огня рядом или удара E вплотную");
   expect(hintText("crystal", true)).toEqual(hintText("crystal", false));
   expect(hintText("crystal", true)).toContainEqual({ key: "E" });
-  for (const kind of ["action", "lever"] as const) {
-    expect(hintText(kind, false)[0]).toEqual({ key: "E" });
-    expect(hintText(kind, true)).toEqual(hintText(kind, false));
+  expect(hintText("lever", false)[0]).toEqual({ key: "E" });
+  expect(hintText("lever", true)).toEqual(hintText("lever", false));
+});
+
+test("exit hints use common copy and guide the approach in both input modes", () => {
+  for (const touch of [false, true]) {
+    expect(plain("action", touch)).toBe("E — выход");
+    expect(hintText("action", touch)[0]).toEqual({ key: "E" });
+    expect(plain("exitApproach", touch)).toBe("Выход справа. Встаньте в светящийся проём");
+    expect(plain("highCrystal", touch)).toBe("Высокие кристаллы зажигает брошенный огонь");
   }
 });
 
@@ -27,7 +35,7 @@ const hints: ZoneDefinition["hints"] = [
   { kind: "action", x: 300, y: 0, width: 16, height: 12 },
 ];
 
-type RecordedStep = readonly [time: number, x: number, events: number, active: HintKind | null, atExit?: boolean];
+type RecordedStep = readonly [time: number, x: number, events: number, active: ActiveHint | null, atExit?: boolean];
 
 function replay(policy: HintPolicy, sequence: readonly RecordedStep[]): void {
   for (const [time, x, events, active, atExit = false] of sequence) {
@@ -128,4 +136,23 @@ test("retires the crystal hint after a successful ignition and restores it on re
   ]);
   policy.reset();
   replay(policy, [[0, 8, 0, "crystal"]]);
+});
+
+test("exitApproach comes from zone data and yields to the usable exit", () => {
+  const policy = new HintPolicy([
+    { kind: "exitApproach", x: 0, y: 0, width: 16, height: 12 },
+    { kind: "action", x: 8, y: 0, width: 8, height: 12 },
+  ]);
+  policy.update(0, 8, 4, 0, false);
+  expect(policy.active).toBe("exitApproach");
+  policy.update(20, 8, 4, 0, false);
+  expect(policy.active).toBe("exitApproach");
+  expect(policy.showDirection).toBe(false);
+  policy.update(21, 8, 4, 0, true);
+  expect(policy.active).toBe("action");
+  policy.update(22, 8, 4, HintEvent.action | HintEvent.throw | HintEvent.color, true);
+  expect(policy.active).toBeNull();
+  policy.reset();
+  policy.update(0, 8, 4, 0, false);
+  expect(policy.active).toBe("exitApproach");
 });

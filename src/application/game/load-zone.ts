@@ -3,10 +3,10 @@ import { PixelWorld } from "@domain/engine/world/pixel-world";
 import { MAX_CRYSTALS } from "@domain/game/crystals";
 import { Terrain } from "@domain/game/terrain";
 import { BLOCK_SIZE, MAX_FORGE_ENTITIES, type HintKind, type ZoneDefinition, type ZoneMaterial,
-  type ZonePoint, type ZoneRect } from "@domain/game/zone";
+  type ZoneExit, type ZonePoint, type ZoneRect } from "@domain/game/zone";
 import type { ZoneAssetLoader } from "../ports/zone-assets";
 
-const HINTS: readonly HintKind[] = ["throw", "color", "jump", "action", "crystal", "lever"];
+const HINTS: readonly HintKind[] = ["throw", "color", "jump", "action", "exitApproach", "crystal", "lever"];
 const MAX_WORLD_SIZE = 4096;
 const MAX_FIREFLIES = 1024;
 
@@ -83,6 +83,13 @@ function point(value: unknown, field: string, width: number, height: number): Zo
   return { x, y };
 }
 
+function exitPoint(value: unknown, width: number, height: number): ZoneExit {
+  const source = object(value, "exit");
+  const p = point(source, "exit", width, height);
+  if (source.halfWidth === undefined) return p;
+  return { ...p, halfWidth: number(source.halfWidth, "exit.halfWidth", Number.MIN_VALUE, width) };
+}
+
 function rect(value: unknown, field: string, width: number, height: number): ZoneRect {
   const source = object(value, field);
   const p = point(source, field, width, height);
@@ -101,7 +108,7 @@ function parseZone(value: unknown, materials: ReadonlySet<number>): ZoneDefiniti
   const width = integer(source.width, "width", 1, MAX_WORLD_SIZE);
   const height = integer(source.height, "height", 1, MAX_WORLD_SIZE);
   const spawn = point(source.spawn, "spawn", width, height);
-  const exit = point(source.exit, "exit", width, height);
+  const exit = exitPoint(source.exit, width, height);
   const checkpoints = array(source.checkpoints, "checkpoints").map((entry, i) =>
     point(entry, `checkpoints[${i}]`, width, height));
   const lights = array(source.lights, "lights").map((entry, i) => {

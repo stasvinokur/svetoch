@@ -1,7 +1,7 @@
 {
   "title": "II. Кристальный грот",
   "spawn": {"x": 7.5, "y": 46},
-  "exit": {"x": 293.5, "y": 36},
+  "exit": {"x": 293.5, "y": 36, "halfWidth": 4.5},
   "checkpoints": [
     {"x": 28.5, "y": 46},
     {"x": 79.5, "y": 47},
@@ -44,6 +44,9 @@
     {"x": 87, "y": 42, "width": 4, "height": 5, "kind": "jump"},
     {"x": 137, "y": 41, "width": 19, "height": 4, "kind": "color"},
     {"x": 173, "y": 40, "width": 8, "height": 5, "kind": "jump"},
-    {"x": 289, "y": 32, "width": 7, "height": 4, "kind": "action"}
+    {"x": 270, "y": 30, "width": 3, "height": 8, "kind": "exitApproach"},
+    {"x": 273, "y": 30, "width": 9, "height": 7, "kind": "exitApproach"},
+    {"x": 282, "y": 30, "width": 16, "height": 6, "kind": "exitApproach"},
+    {"x": 289, "y": 33.5, "width": 9, "height": 2.5, "kind": "action"}
   ]
 }
