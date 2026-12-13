@@ -34,6 +34,24 @@ def touch_point(button, finger):
     return {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2, "id": finger}
 
 
+@pytest.mark.parametrize(("width", "height"), [(1024, 768), (844, 390)])
+def test_landscape_canvas_fits_tablet_and_keeps_phone_framing(demo_url, mobile_page, width, height):
+    page = mobile_page(width, height)
+    page.goto(f"{demo_url}{GAME}")
+    wait_for_game(page)
+    box = page.locator("canvas").bounding_box()
+    assert box["x"] == pytest.approx(0, abs=0.1)
+    assert box["width"] == pytest.approx(width, abs=0.1)
+    assert box["height"] == pytest.approx(width * 9 / 16, abs=0.1)
+    bottom = box["y"] + box["height"]
+    if width / height < 16 / 9:
+        assert 0 <= box["y"] < bottom <= height
+        assert box["y"] == pytest.approx(height - bottom, abs=0.1)
+    else:
+        assert box["y"] <= 0
+        assert bottom == pytest.approx(height, abs=0.1)
+
+
 def test_landscape_multitouch_and_tap_to_throw(demo_url, mobile_page):
     page = mobile_page()
     page.goto(f"{demo_url}{GAME}")

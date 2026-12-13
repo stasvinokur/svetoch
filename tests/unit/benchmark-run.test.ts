@@ -42,6 +42,21 @@ test("counts acceptable target intervals including the 0.5 ms allowance", () => 
   expect(report.onTimeFrameShareTarget60Strict.value).toBeCloseTo(1 / 3);
 });
 
+test("strict 60 Hz counts every frame with timestamps quantized to tenths of a millisecond", () => {
+  const { run, frame } = benchmark(60);
+  for (let i = 0; i <= 3600; i++) frame(Math.round(i * 10_000 / 60) / 10);
+  const report = run.summarize(DEFAULT_REFRESH_INTERVAL);
+  expect(report.sampleCount).toBe(3420);
+  expect(report.onTimeFrameShareTarget60Strict.value).toBe(1);
+});
+
+test.each([[16.700, 1], [16.701, 0]])("strict target classifies %f ms at microsecond precision", (ms, share) => {
+  const { run, frame } = benchmark(1);
+  frame(60_000);
+  frame(60_000 + ms);
+  expect(run.summarize(DEFAULT_REFRESH_INTERVAL).onTimeFrameShareTarget60Strict.value).toBe(share);
+});
+
 test("groups jittered intervals by refresh count and records pacing alongside quality", () => {
   const { run, frame } = benchmark(1);
   const period = 1000 / 144;

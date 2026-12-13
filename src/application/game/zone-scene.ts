@@ -7,8 +7,9 @@ import { CRYSTAL_MIN_STRENGTH, CRYSTAL_POWER, Crystals } from "@domain/game/crys
 import { DawnProgress } from "@domain/game/dawn-progress";
 import { Fireflies, FIREFLY_COLOR, FIREFLY_RADIUS } from "@domain/game/fireflies";
 import { FLARE_COLORS, FLARE_LIMIT, FLARE_LIGHT_RADIUS, Flares, selectFlareColor } from "@domain/game/flares";
+import { LAVA_CRUST_ID } from "@domain/game/lava";
 import { Player, type PlayerContent } from "@domain/game/player";
-import { ZoneProgress } from "@domain/game/zone-progress";
+import { touchesLava, ZoneProgress } from "@domain/game/zone-progress";
 import { BLOCK_SIZE } from "@domain/game/zone";
 import { InputAction, InputState } from "../dto/input-state";
 import type { RenderFrame } from "../dto/render-frame";
@@ -92,7 +93,10 @@ export class ZoneScene {
     this.fireflies = new Fireflies(definition.fireflies, definition.exit, terrain, seed);
     this.crystals = new Crystals(definition.crystals);
     this.forge = ForgeScene.create(zone);
-    this.progress = new ZoneProgress(definition, this.forge?.touchesLava);
+    // Scripts can paint lava even in zones without forge machinery.
+    this.progress = new ZoneProgress(definition, this.forge?.touchesLava ?? ((player, x, feet) =>
+      (zone.lava !== undefined && touchesLava(player, terrain, zone.lava, x, feet))
+      || touchesLava(player, terrain, LAVA_CRUST_ID, x, feet)));
     if (zone.openAir !== undefined) {
       this.dawn = new DawnProgress(world, zone.openAir);
       if (!tourSeconds) this.credits = new CreditsProgress(creditsDuration);
@@ -196,6 +200,7 @@ export class ZoneScene {
     const lava = this.forge?.touchesLava(this.player) ?? false;
     if (this.progress.update(this.player, interact && !this.dawn, lava)) {
       this.snapCamera();
+      this.lightRevision++;
       if (lava) this.audio?.lavaRespawn(this.player.x, this.camera.x);
     } else this.followPlayer();
     this.dawn?.step(this.time, this.player.x, this.player.y - this.player.height / 2);

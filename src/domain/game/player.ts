@@ -54,6 +54,14 @@ export class Player {
     this.resetAt(point.x, point.y);
   }
 
+  resetOnOriginalTerrain(spawn: ZonePoint): void {
+    // Restore the floor and a block of clearance around the hitbox, keeping other edits intact.
+    const halfWidth = this.halfWidth + BLOCK_SIZE;
+    this.terrain.world.restoreInitialRect(spawn.x - halfWidth, spawn.y - this.height - BLOCK_SIZE,
+      2 * halfWidth, this.height + 2 * BLOCK_SIZE);
+    this.reset(spawn);
+  }
+
   resetAt(x: number, y: number): void {
     this.x = this.previousX = x;
     this.y = this.previousY = y;

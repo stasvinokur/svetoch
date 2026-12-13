@@ -42,6 +42,17 @@ export class PixelWorld {
     this.changed.bottom = this.height;
   }
 
+  restoreInitialRect(x: number, y: number, width: number, height: number): void {
+    if (!this.initialPixels) throw new Error("Initial world pixels have not been captured");
+    const left = Math.max(0, Math.floor(x));
+    const top = Math.max(0, Math.floor(y));
+    const right = Math.min(this.width, Math.ceil(x + width));
+    const bottom = Math.min(this.height, Math.ceil(y + height));
+    for (let py = top; py < bottom; py++) {
+      for (let px = left; px < right; px++) this.write(px, py, this.initialPixels[py * this.width + px]);
+    }
+  }
+
   createTemporaryLayer(): number {
     if (this.temporaryLayers === 255) throw new RangeError("Too many temporary pixel layers");
     this.temporaryOwners ??= new Uint8Array(this.pixels.length);

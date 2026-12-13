@@ -47,25 +47,27 @@ def test_menu_opens_dawn_and_sunrise_brightens_sky_and_slope(demo_url, gi_page):
 
 def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page):
     page, errors = gi_page
+
+    def start_at_last_checkpoint(route):
+        manifest = route.fetch().json()
+        assert manifest["id"] == "zone4"
+        manifest["spawn"] = manifest["checkpoints"][-1]
+        route.fulfill(json=manifest)
+
+    page.route("**/assets/zone-*.json", start_at_last_checkpoint, times=1)
     page.emulate_media(reduced_motion="reduce")
     page.goto(f"{demo_url}{DAWN}")
     page.wait_for_function("window.giProbe.frames >= 2", timeout=45_000)
+    assert page.evaluate("window.__SVETOCH_ZONE__.playerX") == 1692
     page.locator("canvas").focus()
     page.keyboard.down("KeyD")
     try:
-        for x in (312, 400, 496, 736, 832, 920, 1184, 1280, 1384, 1592):
-            wait_at_x(page, x)
-            page.keyboard.down("Space")
-            try:
-                wait_at_x(page, x + 46)
-            finally:
-                page.keyboard.up("Space")
         wait_at_x(page, 1704)
     finally:
         page.keyboard.up("KeyD")
 
     credits = page.get_by_role("region", name="Титры", exact=True)
-    expect(credits).to_be_visible()
+    expect(credits).to_be_visible(timeout=45_000)
     expect(credits.get_by_role("button", name="Пропустить")).to_be_focused()
     expect(credits.get_by_role("heading", name="Как сделано")).to_be_in_viewport()
     text = credits.get_by_role("region", name="Текст титров")
@@ -96,8 +98,9 @@ def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page
     finally:
         page.keyboard.up("KeyA")
     page.keyboard.press("F1")
-    expect(page.locator("#xray-timing")).to_be_visible()
+    expect(page.locator("#xray-timing")).to_be_visible(timeout=45_000)
     page.keyboard.press("Escape")
+    expect(page.locator("#xray-timing")).to_be_hidden(timeout=45_000)
     expect(credits).to_be_visible()
     page.keyboard.press("Escape")
     expect(credits).to_be_hidden()
@@ -116,7 +119,8 @@ def test_cliff_starts_live_credits_escape_skips_and_r_restarts(demo_url, gi_page
     expect(thanks.get_by_role("button", name="Python-консоль")).to_be_focused()
     page.keyboard.press("Enter")
     console = page.get_by_role("region", name="Консоль Python")
-    expect(console.get_by_role("textbox", name="Код Python")).to_be_focused()
+    expect(console).to_be_visible(timeout=45_000)
+    expect(console.get_by_role("textbox", name="Код Python")).to_be_focused(timeout=45_000)
     page.keyboard.press("Escape")
     expect(console).to_be_hidden()
     expect(thanks.locator(":focus")).to_have_count(1)

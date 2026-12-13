@@ -118,7 +118,7 @@ function readInteger(params: URLSearchParams, key: string, fallback: number, min
 
 declare global {
   interface Window {
-    __SVETOCH_BUILD__?: { version: string; commit: string; entry: string };
+    __SVETOCH_BUILD__?: { version: string; commit: string; entry: string; hasVideo?: boolean };
     __SVETOCH_BENCH__?: object;
     __SVETOCH_ZONE__?: {
       readonly id: string;
@@ -1267,7 +1267,7 @@ function initialize(startup: StartupGuard): void {
       screen.canvas.getContext("webgl2");
       title?.dismiss();
       audio?.pause();
-      screen.showWebglUnavailable();
+      screen.showWebglUnavailable(build?.hasVideo === true);
       startup.complete();
     } catch (error) {
       startup.fail("Ошибка при создании контекста WebGL 2.", error);

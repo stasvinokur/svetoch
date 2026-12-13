@@ -90,9 +90,8 @@ export class RadianceRenderer implements Renderer, RendererDebug, LightProbe {
     if (selection.view === "final" && selection.probe === undefined) {
       this.debugView = undefined;
     } else {
-      const pipeline = this.pipeline;
-      if (!pipeline || !this.context.canRender) throw new Error("RC: контекст WebGL недоступен");
-      pipeline.prepareDebugViews();
+      // During context loss, buildPipeline prepares the last selection on restoration.
+      if (this.context.canRender) this.activePipeline.prepareDebugViews();
       this.debugView = selection;
     }
   }

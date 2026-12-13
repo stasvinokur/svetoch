@@ -12,6 +12,7 @@ const THREE_VSYNC_THRESHOLD = 2.5;
 const LONG_FRAME_MULTIPLIER = 1.25;
 const TARGET_60_FRAME_MS = 16.7;
 const TARGET_60_JITTER_MS = 0.5;
+const HALF_MICROSECOND_MS = 0.0005;
 const CADENCE_SOURCE = "приблизительно (CPU/интервал)";
 
 class BenchCadence {
@@ -35,7 +36,8 @@ class BenchCadence {
   }
 
   private timelyShare(threshold: number): number | null {
-    const late = this.intervals.shareAbove(threshold);
+    // Subtracting quantized rAF timestamps can put an exact boundary just above the threshold.
+    const late = this.intervals.shareAbove(threshold + HALF_MICROSECOND_MS);
     return late === null ? null : 1 - late;
   }
 

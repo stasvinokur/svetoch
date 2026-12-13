@@ -239,6 +239,40 @@ def test_xray_auto_measures_without_gpu_timers(demo_url, gi_page):
     assert errors == []
 
 
+def test_xray_defers_selection_during_context_loss(demo_url, gi_page):
+    page, errors = gi_page
+    page.goto(f"{demo_url}?skipintro=1&q=potato&fmt=8")
+    wait_for_frames(page)
+    panel = page.locator("#xray-timing")
+    page.keyboard.press("F1")
+    expect(panel).to_be_visible(timeout=45_000)
+    page.evaluate("""() => {
+        const gl = window.giProbe.canvas.getContext("webgl2");
+        window.contextLoss = gl.getExtension("WEBGL_lose_context");
+        window.contextLoss.loseContext();
+    }""")
+    page.wait_for_function("window.giProbe.lost", timeout=15_000)
+    panel.get_by_role("tab", name="Каскад", exact=True).click()
+    cascade = panel.get_by_role("slider", name="Индекс каскада")
+    cascade.press("ArrowRight")
+    expect(cascade).to_have_value("1")
+    panel.get_by_role("button", name="Закрыть рентген").click()
+    expect(panel).to_be_hidden()
+    page.keyboard.press("F1")
+    panel.get_by_role("tab", name="JFA по шагам").click()
+    jump = panel.get_by_role("slider", name="Шаг прыжка JFA")
+    jump.press("ArrowRight")
+    expect(jump).to_have_value("1")
+
+    page.evaluate("window.contextLoss.restoreContext()")
+    page.wait_for_function("window.giProbe.restored", timeout=45_000)
+    wait_for_frames(page)
+    expect(panel.get_by_role("tab", name="JFA по шагам")).to_have_attribute("aria-selected", "true")
+    expect(jump).to_have_value("1")
+    assert page.evaluate("window.giProbe.canvas.getContext('webgl2').getError()") == 0
+    assert errors == []
+
+
 def test_xray_renders_jump_steps_far_cascades_and_normals(demo_url, gi_page, tmp_path):
     page, errors = gi_page
     page.goto(f"{demo_url}?skipintro=1&sandbox&q=low&fmt=8&lights=4")

@@ -97,6 +97,7 @@ class FakeGl {
       this.draws++;
       const fragment = this.activeProgram?.sources[1] ?? "";
       this.commands.push(fragment.includes("uniform bool uBounce") ? "trace"
+        : fragment.includes("uniform int uMode") ? "debug"
         : fragment.includes("uPoints[MAX_POINTS]") ? "probe" : "draw");
     },
     drawArraysInstanced: () => {
@@ -316,6 +317,33 @@ test("a failure creating a debug variant frees the new PBO and keeps rendering t
   renderer.render(new RenderFrame(1, 8));
   expect(gl.draws).toBeGreaterThan(0);
   expect(states).toEqual(["active"]);
+});
+
+test.each([false, true])("F1 defers the latest selection until WebGL recovers (closed: %s)", (close) => {
+  const { gl, canvas, renderer, states } = setup();
+  const xray = new XRay(renderer);
+  xray.toggle();
+  gl.lose();
+  canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+  xray.selectView("cascade");
+  xray.selectCascade(2);
+  xray.selectView("jfa");
+  xray.selectJump(3);
+  if (close) xray.toggle();
+  expect(xray.isOpen).toBe(!close);
+  expect(gl.livePrograms.size).toBe(0);
+
+  gl.lost = false;
+  canvas.dispatchEvent(new Event("webglcontextrestored"));
+  renderer.render(new RenderFrame(1, 8));
+  expect(states).toEqual(["active", "suspended", "active"]);
+  expect(gl.commands).toContain("trace");
+  if (close) expect(gl.commands).not.toContain("debug");
+  else {
+    // The JFA step is displayed before tracing, a cascade would be displayed afterwards.
+    expect(gl.commands).toContain("debug");
+    expect(gl.commands.indexOf("debug")).toBeLessThan(gl.commands.indexOf("trace"));
+  }
 });
 
 test("a restore that cannot allocate High recovers in Potato RGBA8", () => {

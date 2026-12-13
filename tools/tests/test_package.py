@@ -2,13 +2,16 @@ import hashlib
 import json
 import shutil
 from datetime import datetime, timezone
-from html import unescape
+from html import escape, unescape
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 import pytest
 
-from tools.package import PROJECT, STARTUP_LIMIT, STARTUP_WARNING, credits_html, package_build, plan_archive
+from tools.package import (
+    PROJECT, STARTUP_LIMIT, STARTUP_WARNING, credits_html, package_build, plan_archive,
+    read_font_licenses, verify_font_licenses,
+)
 from tools.serve_like_host import DEFAULT_PROFILE
 
 
@@ -238,6 +241,47 @@ def test_packages_license_and_third_party_notices(project):
     assert {"license.html", pinned, named_notice} <= plan.files.keys()
     manifest = archive.with_suffix(".manifest.txt").read_text()
     assert all(name in manifest for name in ("license.html", pinned, named_notice))
+
+
+def test_includes_every_complete_font_license_in_credits(project):
+    archive, _ = package_build(project, COMMIT, BUILT_AT)
+    with ZipFile(archive) as zipped:
+        credits = zipped.read("credits.html").decode()
+    sources = list((PROJECT / "assets/fonts").glob("OFL-*.txt"))
+    assert len(sources) >= 3
+    for path in sources:
+        assert escape(path.read_text(encoding="utf-8")) in credits
+    assert "&lt;font&gt; &amp; text" in credits_html("", {"OFL-test.txt": "<font> & text"})
+
+
+def test_requires_all_font_license_sources_and_checks_finished_zip(tmp_path):
+    for path in (PROJECT / "assets/fonts").glob("OFL-*.txt"):
+        if path.name != "OFL-inter.txt":
+            shutil.copyfile(path, tmp_path / path.name)
+    with pytest.raises(ValueError, match="OFL-inter.txt"):
+        read_font_licenses(tmp_path)
+    archive = tmp_path / "incomplete.zip"
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr("credits.html", "OFL-inter.txt\nCopyright")
+    with pytest.raises(ValueError, match="OFL-inter.txt"):
+        verify_font_licenses(archive, {"OFL-inter.txt": "Copyright\nLicense"})
+
+
+def test_video_is_optional_and_excluded_from_startup_even_when_repackaging(project):
+    video = project / "svetoch-video.mp4"
+    payload = b"test video bytes"
+    video.write_bytes(payload)
+    archive, plan = package_build(project, COMMIT, BUILT_AT)
+    with ZipFile(archive) as zipped:
+        assert zipped.read(video.name) == payload
+        assert json.loads(zipped.read("version.json"))["hasVideo"] is True
+    assert plan.files[video.name] == len(payload)
+    video.unlink()
+    archive, without = package_build(project, COMMIT, BUILT_AT)
+    with ZipFile(archive) as zipped:
+        assert video.name not in zipped.namelist()
+        assert json.loads(zipped.read("version.json"))["hasVideo"] is False
+    assert plan.startup_bytes - plan.files["version.json"] == without.startup_bytes - without.files["version.json"]
 
 
 def test_credits_escapes_markup_and_links_only_web_urls():

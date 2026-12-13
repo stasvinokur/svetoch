@@ -1,7 +1,5 @@
 import type { RendererState } from "@app/ports/renderer";
 
-const VIDEO_URL = "#video";
-
 export class DemoScreen {
   readonly canvas = document.createElement("canvas");
   readonly main = document.createElement("main");
@@ -46,15 +44,16 @@ export class DemoScreen {
     this.controls.hidden = true;
   }
 
-  showWebglUnavailable(): void {
+  showWebglUnavailable(hasVideo: boolean): void {
     this.canvas.hidden = true;
     this.showError("Нет WebGL2. Браузер или видеодрайвер не предоставил контекст для запуска «Светоча». ");
     this.status.classList.add("webgl-unavailable");
+    this.status.append("Попробуйте другой браузер или включите аппаратное ускорение в настройках браузера.");
+    if (!hasVideo) return;
     const video = document.createElement("a");
     video.id = "video";
-    video.href = VIDEO_URL;
-    video.textContent = "Видео демоверсии (скоро)";
-    this.status.append("Попробуйте другой браузер или включите аппаратное ускорение в настройках браузера. ",
-                       video);
+    video.href = "svetoch-video.mp4";
+    video.textContent = "Видео демоверсии";
+    this.status.append(" ", video);
   }
 }

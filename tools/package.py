@@ -26,7 +26,9 @@ STARTUP_WARNING = 3 * 1024**2
 STARTUP_LIMIT = 10 * 1024**2
 PYODIDE_DIRECTORY = re.compile(r"py/[0-9]+\.[0-9]+\.[0-9]+")
 BOOTSTRAP_FILES = {"index.html", "version.json"}
-ROOT_FILES = BOOTSTRAP_FILES | {"license.html", "credits.html"}
+VIDEO = "svetoch-video.mp4"
+ROOT_FILES = BOOTSTRAP_FILES | {"license.html", "credits.html", VIDEO}
+REQUIRED_FONT_LICENSES = {"OFL-cormorant-garamond.txt", "OFL-inter.txt", "OFL-jetbrains-mono.txt"}
 MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s()]+)\)")
 HTML_COMMENT = re.compile(r"<!--.*?-->\n?", re.DOTALL)
 VITE_MANIFEST = ".vite/manifest.json"
@@ -315,7 +317,15 @@ def json_bytes(data: object) -> bytes:
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
-def credits_html(markdown: str) -> str:
+def read_font_licenses(directory: Path) -> dict[str, str]:
+    licenses = {path.name: path.read_text(encoding="utf-8") for path in sorted(directory.glob("OFL-*.txt"))}
+    for name in REQUIRED_FONT_LICENSES | licenses.keys():
+        if not licenses.get(name, "").strip():
+            raise ValueError(f"Нет текста лицензии шрифта: {name}")
+    return licenses
+
+
+def credits_html(markdown: str, licenses: Mapping[str, str] | None = None) -> str:
     # HTML comments in CREDITS.md are notes for maintainers, not text for players.
     markdown = HTML_COMMENT.sub("", markdown)
     parts = ['<!doctype html><html lang="ru"><meta charset="utf-8"><title>Атрибуция</title>',
@@ -326,8 +336,23 @@ def credits_html(markdown: str) -> str:
         parts.append(escape(markdown[offset:match.start()]))
         parts.append(f'<a href="{escape(url)}">{escape(label)}</a>')
         offset = match.end()
-    parts.extend((escape(markdown[offset:]), "</pre></html>\n"))
+    parts.append(escape(markdown[offset:]))
+    if licenses:
+        parts.append("\n\n## Полные тексты лицензий шрифтов")
+        for name, text in licenses.items():
+            parts.append(f"\n\n{escape(name)}\n\n{escape(text)}")
+    parts.append("</pre></html>\n")
     return "".join(parts)
+
+
+def verify_font_licenses(archive: Path, licenses: Mapping[str, str]) -> None:
+    with ZipFile(archive) as zipped:
+        if "credits.html" not in zipped.namelist():
+            raise ValueError("В ZIP нет credits.html")
+        credits = zipped.read("credits.html").decode("utf-8")
+    for name, text in licenses.items():
+        if escape(text) not in credits:
+            raise ValueError(f"В ZIP нет полного текста лицензии шрифта: {name}")
 
 
 def write_artifacts(staging: Path, dist: Path, name: str, plan: ArchivePlan, build_date: datetime) -> list[Path]:
@@ -368,19 +393,24 @@ def package_build(project: Path, commit: str, build_date: datetime) -> tuple[Pat
     bootstrap = (project / "bootstrap" / "index.html").read_bytes()
     license_text = escape((project / "LICENSE").read_text(encoding="utf-8"))
     # The attribution also applies when packaging a copy of the game's build.
-    credits = credits_html((PROJECT / "CREDITS.md").read_text(encoding="utf-8"))
+    licenses = read_font_licenses(PROJECT / "assets" / "fonts")
+    credits = credits_html((PROJECT / "CREDITS.md").read_text(encoding="utf-8"), licenses)
+    video = project / VIDEO
 
     release = project / "release"
     with TemporaryDirectory(prefix=".package-", dir=project) as temporary:
         staging = Path(temporary)
         staged_dist = staging / "dist"
         paths = write_dist(dist, staged_dist, files, graph.files)
+        if video.is_file():
+            shutil.copyfile(video, staged_dist / VIDEO)
         build = {
             "version": version,
             "commit": commit,
             "date": build_date.astimezone(timezone.utc).isoformat(timespec="seconds"),
             "entry": paths[graph.entry],
             "css": [paths[path] for path in graph.css],
+            "hasVideo": (staged_dist / VIDEO).is_file(),
         }
         (staged_dist / "index.html").write_bytes(bootstrap)
         (staged_dist / "version.json").write_bytes(json_bytes(build))
@@ -396,6 +426,7 @@ def package_build(project: Path, commit: str, build_date: datetime) -> tuple[Pat
         graph = vite_graph(json.loads(normalized), staged_files)
         plan = plan_archive(staged_files, DEFAULT_PROFILE.allowed_extensions, graph.startup | BOOTSTRAP_FILES, graph.lazy)
         artifacts = write_artifacts(staging, staged_dist, f"svetoch-v{version}-{commit}", plan, build_date)
+        verify_font_licenses(artifacts[-1], licenses)
         previous_dist = staging / "previous-dist"
         release.mkdir(exist_ok=True)
         dist.rename(previous_dist)

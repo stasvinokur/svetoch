@@ -15,6 +15,32 @@ test("the cliff starts the roll and simulation time alone cannot finish it", () 
   expect(credits.phase).toBe("thanks");
 });
 
+test.each([0, 1])("fitting credits finish after a full duration of active reading time (end %i)", (end) => {
+  const credits = new CreditsProgress(5);
+  credits.step(0, true);
+  credits.scroll(2, end, end, false, true);
+  credits.scroll(60, end, end, true, true);
+  credits.scroll(2.5, end, end, false, true); // Two seconds of grace after reading.
+  credits.scroll(2, end, end, false, true);
+  expect(credits.phase).toBe("rolling");
+  credits.scroll(0.5, end, end, false, true);
+  expect(credits.phase).toBe("thanks");
+
+  credits.reset();
+  credits.step(0, true);
+  credits.scroll(60, 0, end, false, false);
+  credits.scroll(1, 0, end, false, true);
+  expect(credits.phase).toBe("rolling");
+});
+
+test("a zero range before layout does not skip a scrollable roll", () => {
+  const credits = new CreditsProgress(10);
+  credits.step(0, true);
+  credits.scroll(1 / 60, 0, 0, false, true);
+  expect(credits.scroll(1, 0, 500, false, true)).toBe(50);
+  expect(credits.phase).toBe("rolling");
+});
+
 test("manual scrolling keeps the roll at the reader's position until idle", () => {
   const credits = new CreditsProgress(40);
   credits.step(1 / 60, true);
